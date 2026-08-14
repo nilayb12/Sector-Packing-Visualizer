@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sector Coverage Map — Sets</title>
+<link href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet">
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <div id="map"></div>
+    <canvas id="overlay"></canvas>
+    <div id="tip"></div>
+    <button id="sidebarToggle" title="Toggle panel" aria-label="Toggle panel"><span class="chev"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/></svg></span></button>
+    <div id="mapmenu">
+      <button id="mapMenuBtn" title="Map options"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M15.817.113A.5.5 0 0 1 16 .5v14a.5.5 0 0 1-.402.49l-5 1a.5.5 0 0 1-.196 0L5.5 15.01l-4.902.98A.5.5 0 0 1 0 15.5v-14a.5.5 0 0 1 .402-.49l5-1a.5.5 0 0 1 .196 0L10.5.99l4.902-.98a.5.5 0 0 1 .415.103M10 1.91l-4-.8v12.98l4 .8zm1 12.98 4-.8V1.11l-4 .8zm-6-.8V1.11l-4 .8v12.98z"/></svg> <span class="mm-chev"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" fill="currentColor" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg></span></button>
+      <div id="mapMenuPanel" class="mm-panel" hidden>
+        <div class="mm-section">
+          <div class="mm-label">Base map</div>
+          <div class="selectwrap">
+            <select id="styleSel" title="Base map style">
+              <optgroup label="Dark">
+                <option value="dark" selected>Dark — data viz / night</option>
+                <option value="fiord">Fiord — muted slate</option>
+              </optgroup>
+              <optgroup label="Light">
+                <option value="positron">Positron — clean, minimal</option>
+                <option value="liberty">Liberty — detailed streets</option>
+                <option value="bright">Bright — colourful OSM</option>
+              </optgroup>
+            </select>
+            <span class="selectcaret"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/></svg></span>
+          </div>
+        </div>
+        <div class="mm-section">
+          <div class="mm-label">Projection</div>
+          <div class="projtog">
+            <button id="projMercator" class="active" title="Flat (Mercator)"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path d="M8.235 1.559a.5.5 0 0 0-.47 0l-7.5 4a.5.5 0 0 0 0 .882L3.188 8 .264 9.559a.5.5 0 0 0 0 .882l7.5 4a.5.5 0 0 0 .47 0l7.5-4a.5.5 0 0 0 0-.882L12.813 8l2.922-1.559a.5.5 0 0 0 0-.882zm3.515 7.008L14.438 10 8 13.433 1.562 10 4.25 8.567l3.515 1.874a.5.5 0 0 0 .47 0zM8 9.433 1.562 6 8 2.567 14.438 6z"/></svg></button>
+            <button id="projGlobe" title="Globe"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m7.5-6.923c-.67.204-1.335.82-1.887 1.855q-.215.403-.395.872c.705.157 1.472.257 2.282.287zM4.249 3.539q.214-.577.481-1.078a7 7 0 0 1 .597-.933A7 7 0 0 0 3.051 3.05q.544.277 1.198.49zM3.509 7.5c.036-1.07.188-2.087.436-3.008a9 9 0 0 1-1.565-.667A6.96 6.96 0 0 0 1.018 7.5zm1.4-2.741a12.3 12.3 0 0 0-.4 2.741H7.5V5.091c-.91-.03-1.783-.145-2.591-.332M8.5 5.09V7.5h2.99a12.3 12.3 0 0 0-.399-2.741c-.808.187-1.681.301-2.591.332zM4.51 8.5c.035.987.176 1.914.399 2.741A13.6 13.6 0 0 1 7.5 10.91V8.5zm3.99 0v2.409c.91.03 1.783.145 2.591.332.223-.827.364-1.754.4-2.741zm-3.282 3.696q.18.469.395.872c.552 1.035 1.218 1.65 1.887 1.855V11.91c-.81.03-1.577.13-2.282.287zm.11 2.276a7 7 0 0 1-.598-.933 9 9 0 0 1-.481-1.079 8.4 8.4 0 0 0-1.198.49 7 7 0 0 0 2.276 1.522zm-1.383-2.964A13.4 13.4 0 0 1 3.508 8.5h-2.49a6.96 6.96 0 0 0 1.362 3.675c.47-.258.995-.482 1.565-.667m6.728 2.964a7 7 0 0 0 2.275-1.521 8.4 8.4 0 0 0-1.197-.49 9 9 0 0 1-.481 1.078 7 7 0 0 1-.597.933M8.5 11.909v3.014c.67-.204 1.335-.82 1.887-1.855q.216-.403.395-.872A12.6 12.6 0 0 0 8.5 11.91zm3.555-.401c.57.185 1.095.409 1.565.667A6.96 6.96 0 0 0 14.982 8.5h-2.49a13.4 13.4 0 0 1-.437 3.008M14.982 7.5a6.96 6.96 0 0 0-1.362-3.675c-.47.258-.995.482-1.565.667.248.92.4 1.938.437 3.008zM11.27 2.461q.266.502.482 1.078a8.4 8.4 0 0 0 1.196-.49 7 7 0 0 0-2.275-1.52c.218.283.418.597.597.932m-.488 1.343a8 8 0 0 0-.395-.872C9.835 1.897 9.17 1.282 8.5 1.077V4.09c.81-.03 1.577-.13 2.282-.287z"/></svg></button>
+          </div>
+        </div>
+        <div class="mm-section" id="mmLabels">
+          <div class="mm-label">Map labels</div>
+          <div class="lblgrid">
+            <label class="lblchip" data-cat="place"><input type="checkbox" id="lblPlace">Places</label>
+            <label class="lblchip" data-cat="poi"><input type="checkbox" id="lblPoi">POI</label>
+            <label class="lblchip" data-cat="road"><input type="checkbox" id="lblRoad">Roads</label>
+            <label class="lblchip" data-cat="transit"><input type="checkbox" id="lblTransit">Transit</label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="measurebar">
+      <button id="measureBtn" title="Measure distance"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M1 0a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5v-1H2v-1h4v-1H4v-1h2v-1H2v-1h4V9H4V8h2V7H2V6h4V2h1v4h1V4h1v2h1V2h1v4h1V4h1v2h1V2h1v4h1V1a1 1 0 0 0-1-1z"/></svg></button>
+      <div id="measureOut" style="display:none"></div>
+    </div>
+    <div id="picker">
+      <div class="pcard" id="dropzone">
+        <div class="picon">📡</div>
+        <h2>Load sector data</h2>
+        <p>Choose a CSV file with these columns (any of the listed names, case-insensitive):<br>
+        <code>sap_id | site_id</code>, <code>sector_id | uid</code>, <code>azimuth | az</code>,
+        <code>latitude | lat</code>, <code>longitude | long | lon</code>, <code>set_id</code></p>
+        <button id="pickBtn">Choose CSV file</button>
+        <div class="pdrop">or drag &amp; drop a .csv here</div>
+        <div id="perr"></div>
+      </div>
+    </div>
+    <div id="loading" style="display:none"><div class="spin"></div><p id="lmsg">Parsing data...</p></div>
+    <input type="file" id="fileInput" accept=".csv,text/csv" style="display:none">
+  </div>
+  <div id="sidebar">
+    <div id="ctrl">
+      <div class="hdr">
+        <h1>Sector Coverage Map</h1>
+      </div>
+      <div class="search">
+        <div class="searchmode">
+          <button id="smSite" class="active">Site</button>
+          <button id="smSet">Set</button>
+        </div>
+        <div class="searchbox">
+          <input id="q" placeholder="Search SAP / site ID..." autocomplete="off">
+          <button id="go" title="Search"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg></button>
+        </div>
+      </div>
+      <div id="results"></div>
+      <div class="statgrid">
+        <div class="chip"><b id="tot">0</b><span>sectors</span></div>
+        <div class="chip"><b id="sitesN">0</b><span>sites</span></div>
+        <div class="chip"><b id="setsN">0</b><span>sets</span></div>
+        <div class="chip"><b id="selN">0</b><span>selected</span></div>
+        <div class="chip"><b id="vis">0</b><span>drawn</span></div>
+      </div>
+      <div class="sizectl">
+        <input type="range" id="sizeRange" min="20" max="300" step="5" value="90">
+        <span class="sizeval"><b id="sizeVal">90</b> <span id="sizeUnit">px</span></span>
+        <div class="modetog">
+          <button id="modePx" class="active">px</button>
+          <button id="modeM">m</button>
+        </div>
+      </div>
+      <div class="bwrow">
+        <div class="bwctl" id="bwctl">
+          <label>Beamwidth <span id="bwLock" class="bwlock" title="Locked to selected sets' site type"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 0a4 4 0 0 1 4 4v2.05a2.5 2.5 0 0 1 2 2.45v5a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 13.5v-5a2.5 2.5 0 0 1 2-2.45V4a4 4 0 0 1 4-4m0 1a3 3 0 0 0-3 3v2h6V4a3 3 0 0 0-3-3"/></svg></span></label>
+          <div class="modetog">
+            <button id="bw120" class="active">120&deg;</button>
+            <button id="bw180">180&deg;</button>
+          </div>
+        </div>
+        <div class="legend"><span class="legend-title">Sector</span>
+          <span class="sw" style="background:#f85149">1</span>
+          <span class="sw" style="background:#3fb950">2</span>
+          <span class="sw" style="background:#4f9dff">3</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="sets">
+      <div class="sh">
+        <h2>Sets in view <span class="cnt"><b id="setInView">0</b></span></h2>
+        <button id="clearSel">Clear</button>
+      </div>
+      <div id="setlist"></div>
+      <div id="setempty">Pan/zoom the map. Sets with sites in view appear here.</div>
+    </div>
+  </div>
+</div>
+
+<script src="js/map.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
+
