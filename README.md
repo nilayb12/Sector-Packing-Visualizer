@@ -91,4 +91,4 @@ sector_packing_visualizer/
 
 ## Licence
 
-Icons are from [Bootstrap Icons](https://icons.getbootstrap.com/) (MIT). Map tiles and styles are provided by [OpenFreeMap](https://openfreemap.org/). Add your own project licence here.
+Icons are from [Bootstrap Icons](https://icons.getbootstrap.com/) (MIT). Map tiles and styles are provided by [OpenFreeMap](https://openfreemap.org/).
