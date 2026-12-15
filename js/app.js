@@ -19,9 +19,19 @@ let measurePts=[];           // up to 2 picked points: {lon,lat,i,label}
 let measureEdges=[];         // drawn edge lines: {key, from:[lon,lat], to:[lon,lat], col}
 const hiddenLines=new Set(); // line keys toggled off in the readout
 let searchedSap=null;        // searched site highlight (sap_id) or null
+let searchedSi=null;         // searched site index (into sites[]) or null
+let searchedShowSecs=false;  // clicking the searched site's dot toggles its own sectors
+let lastMeasureVals=null;    // distances of the current A/B pair (for the measurement log)
+const measureLog=[];         // completed measurements this session (exported from the Export dialog)
 
 // ---- data arrays (populated from a loaded CSV) ----
 let lat,lon,az,siteOf,suffix,setId,sites;
+let siteTypeArr=null;        // per-row site_type (2/3, 0 = not given)
+let rawSecIds=new Map();     // row -> original sector_id, only where it differs from <sap>_<suffix>
+let srcHeaders={};           // original header names as written in the CSV (for exports)
+let siteSecStart=null, siteSecList=null;   // site -> its sector rows (CSR index)
+let setMembers=new Map();    // set_id -> [rows]
+let siteIndexByName=new Map();             // UPPERCASE sap_id -> site index
 let setType=new Map();       // set_id -> site_type (2/3) when the CSV provides it
 let hasSiteType=false;
 let beamwidthLocked=false;   // true when selection's site_type drives beamwidth
@@ -29,6 +39,7 @@ const TYPE_TO_BW = {2:180, 3:120};   // 2-sector sites = 180deg, 3-sector = 120d
 let uniqueSets=0;
 const selected = new Set();  // selected set_ids
 let dataLoaded=false;
+let inViewSetIds=[];         // all set_ids with sites in the current view (set list, export)
 
 /* =========================================================================
    CSV parsing / ingest
@@ -38,7 +49,8 @@ function parseCSV(text){
   const lines = text.split('\n');
   let h=0; while(h<lines.length && lines[h].trim()==='') h++;
   if(h>=lines.length) throw new Error('Empty file');
-  const header = lines[h].split(',').map(s=>s.trim().toLowerCase());
+  const rawHeader = lines[h].split(',').map(s=>s.trim().replace(/^"|"$/g,''));
+  const header = rawHeader.map(s=>s.toLowerCase());
   // accepted column-name aliases (header already lowercased -> case-insensitive)
   const ALIASES = {
     sap: ['sap_id','site_id'],
@@ -68,32 +80,64 @@ function parseCSV(text){
     const stype = ci.type>=0 ? parseInt(p[ci.type],10) : NaN;   // 2, 3, or NaN
     rows.push([ (p[ci.sap]||'').trim(), (p[ci.sec]||'').trim(), a, la, lo, sid, stype ]);
   }
-  return rows;
+  // remember the header names exactly as written, for "source" headers in exports
+  const hdrs={};
+  for(const k of ['sap','sec','az','lat','lon','set','type']) if(ci[k]>=0) hdrs[k]=rawHeader[ci[k]];
+  return {rows, headers:hdrs};
 }
 
-function ingest(rows){
+function ingest(parsed){
+  const rows=parsed.rows;
   N = rows.length;
   if(N===0) throw new Error('No valid data rows found');
-  lat=new Float32Array(N); lon=new Float32Array(N); az=new Uint16Array(N);
+  // Float64 keeps the CSV's coordinates/azimuths exactly (needed for faithful exports)
+  lat=new Float64Array(N); lon=new Float64Array(N); az=new Float64Array(N);
   suffix=new Uint8Array(N); setId=new Uint32Array(N); siteOf=new Uint32Array(N);
+  siteTypeArr=new Uint8Array(N);
+  rawSecIds=new Map(); srcHeaders=parsed.headers||{};
   sites=[]; const sidx=new Map(); const us=new Set();
   setType=new Map();          // set_id -> site_type (2 or 3), if provided
   hasSiteType=false;
   for(let i=0;i<N;i++){
     const [sap,sec,a,la,lo,sid,stype]=rows[i];
-    lat[i]=la; lon[i]=lo; az[i]=((Math.round(a)%360)+360)%360;
+    lat[i]=la; lon[i]=lo; az[i]=((a%360)+360)%360;
     let si=sidx.get(sap);
     if(si===undefined){ si=sites.length; sidx.set(sap,si); sites.push(sap); }
     siteOf[i]=si;
     const m=sec.lastIndexOf('_');
     const sfx = m>=0 ? parseInt(sec.slice(m+1),10) : NaN;
     suffix[i]= Number.isFinite(sfx) ? (sfx & 0xFF) : 0;
+    if(sec !== sap+'_'+suffix[i]) rawSecIds.set(i, sec);   // keep only the ones we can't rebuild
     setId[i]=sid>=0 ? sid : 0;
     us.add(setId[i]);
-    if(Number.isFinite(stype)){ hasSiteType=true; if(!setType.has(setId[i])) setType.set(setId[i], stype); }
+    if(Number.isFinite(stype)){
+      hasSiteType=true; siteTypeArr[i]=stype & 0xFF;
+      if(!setType.has(setId[i])) setType.set(setId[i], stype);
+    }
   }
   uniqueSets=us.size;
+  buildIndexes();
   dataLoaded=true;
+}
+
+// lookup indexes: site -> rows (CSR), set -> rows, site name -> site index
+function buildIndexes(){
+  const nS=sites.length;
+  siteSecStart=new Uint32Array(nS+1);
+  for(let i=0;i<N;i++) siteSecStart[siteOf[i]+1]++;
+  for(let s=0;s<nS;s++) siteSecStart[s+1]+=siteSecStart[s];
+  siteSecList=new Uint32Array(N);
+  const cur=siteSecStart.slice(0,nS);
+  for(let i=0;i<N;i++) siteSecList[cur[siteOf[i]]++]=i;
+  setMembers=new Map();
+  for(let i=0;i<N;i++){ let a=setMembers.get(setId[i]); if(!a) setMembers.set(setId[i],(a=[])); a.push(i); }
+  siteIndexByName=new Map();
+  for(let s=0;s<nS;s++){ const k=sites[s].toUpperCase(); if(!siteIndexByName.has(k)) siteIndexByName.set(k,s); }
+}
+// a site's sector rows, ordered by sector number
+function siteSecIdx(si){
+  const out=Array.from(siteSecList.subarray(siteSecStart[si],siteSecStart[si+1]));
+  return out.sort((a,b)=>suffix[a]-suffix[b]);
 }
 
 async function loadCSVText(text){
@@ -103,12 +147,25 @@ async function loadCSVText(text){
   document.getElementById('setsN').textContent=uniqueSets.toLocaleString();
   selected.clear();
   document.getElementById('selN').textContent='0';
-  searchedSap=null;
+  searchedSap=null; searchedSi=null; searchedShowSecs=false;
+  syncSearchClear();
   syncBeamwidthLock();
   refreshSetList(); rebuildLayers();
+  const xb=document.getElementById('exportBtn'); if(xb) xb.disabled=false;
+  toast('Loaded '+N.toLocaleString()+' sectors','ok',sites.length.toLocaleString()+' sites · '+uniqueSets.toLocaleString()+' sets');
 }
 function secId(i){ return sites[siteOf[i]]+'_'+suffix[i]; }
+function rawSecId(i){ const r=rawSecIds.get(i); return r!==undefined ? r : secId(i); }
 function colorFor(i){ return SEC_COLORS[suffix[i]] || "#8b949e"; }
+function fmtAz(v){ return Number.isInteger(v) ? String(v) : String(+v.toFixed(2)); }
+
+// Actual beamwidth of a sector: from the CSV's site_type when present (2 -> 180, 3 -> 120),
+// otherwise the global setting. (The 120/180 toggle is hidden but kept for future studies.)
+function halfBwFor(i){
+  if(hasSiteType){ const bw=TYPE_TO_BW[siteTypeArr[i]]; if(bw) return bw/2; }
+  return HALF_BW;
+}
+function bwFor(i){ return halfBwFor(i)*2; }
 
 /* =========================================================================
    Geodesy helpers
@@ -137,6 +194,8 @@ function fmtDist(m){ return m>=1000 ? (m/1000).toFixed(2)+' km' : Math.round(m)+
 /* =========================================================================
    Measure overlay (transient 2D canvas)
    ========================================================================= */
+// A<->B dashed line: white on dark, near-black on light so it stays visible on either basemap
+function abLineCol(){ return document.documentElement.dataset.theme==='light' ? '#1f2328' : '#ffffff'; }
 function drawMeasure(){
   ensureSize();
   ctx.clearRect(0,0,cv.width,cv.height);
@@ -161,7 +220,7 @@ function drawMeasure(){
       ctx.beginPath();
       ctx.setLineDash([6*dpr,5*dpr]);
       ctx.moveTo(a.x*dpr,a.y*dpr);ctx.lineTo(b.x*dpr,b.y*dpr);
-      ctx.lineWidth=2*dpr;ctx.strokeStyle="#ffffff";ctx.stroke();
+      ctx.lineWidth=2*dpr;ctx.strokeStyle=abLineCol();ctx.stroke();
       ctx.setLineDash([]);
     }
   }
@@ -192,6 +251,7 @@ function refreshSetList(){
     seen.set(setId[i], (seen.get(setId[i])||0)+1);
   }
   const ids=[...seen.keys()].sort((a,b)=>a-b);
+  inViewSetIds=ids;
   document.getElementById('setInView').textContent=ids.length.toLocaleString();
   const list=document.getElementById('setlist');
   const empty=document.getElementById('setempty');
@@ -327,13 +387,13 @@ function setMeasureMode(on){
 }
 measureBtn.addEventListener('click',()=>setMeasureMode(!measureMode));
 
-// nearest selected-set sector apex to a screen point, within SNAP_PX
+// nearest drawn sector apex (selected sets + the searched site's sectors when shown), within SNAP_PX
 function snapToSector(mx,my){
-  if(selected.size===0) return null;
+  const rows=drawnRows();
+  if(!rows.length) return null;
   let best=null,bd=SNAP_PX;
   const b=map.getBounds(),w=b.getWest(),e=b.getEast(),s=b.getSouth(),n=b.getNorth(),pad=0.05;
-  for(let i=0;i<N;i++){
-    if(!selected.has(setId[i])) continue;
+  for(const i of rows){
     const la=lat[i],lo=lon[i];
     if(lo<w-pad||lo>e+pad||la<s-pad||la>n+pad) continue;
     const p=map.project([lo,la]);
@@ -344,28 +404,28 @@ function snapToSector(mx,my){
 }
 
 function distToFanEdge(fromLon,fromLat, i){
-  const alon=lon[i], alat=lat[i];
+  const alon=lon[i], alat=lat[i], hb=halfBwFor(i);
   const radM=fanRadiusMeters(alat);
   const distAP=haversine(alon,alat,fromLon,fromLat);
   const brg=bearing(alat,alon,fromLat,fromLon);
   let da=((brg-az[i]+540)%360)-180;
-  const within = Math.abs(da)<=HALF_BW;
+  const within = Math.abs(da)<=hb;
   if(within){
     const ep=destPoint(alat,alon,radM,brg);
     return {dist:Math.abs(distAP - radM), pt:[ep[1],ep[0]]};
   } else {
-    const edgeAz = az[i] + (da>0 ? HALF_BW : -HALF_BW);
-    const proj = distAP*Math.cos((da - (da>0?HALF_BW:-HALF_BW))*Math.PI/180);
+    const edgeAz = az[i] + (da>0 ? hb : -hb);
+    const proj = distAP*Math.cos((da - (da>0?hb:-hb))*Math.PI/180);
     const clamped=Math.max(0,Math.min(radM,proj));
     const ep=destPoint(alat,alon,clamped,edgeAz);
     return {dist:haversine(ep[1],ep[0], fromLon,fromLat), pt:[ep[1],ep[0]]};
   }
 }
 function fanBoundaryPts(i){
-  const alat=lat[i], alon=lon[i], radM=fanRadiusMeters(alat);
-  const a0=az[i]-HALF_BW, a1=az[i]+HALF_BW;
+  const alat=lat[i], alon=lon[i], radM=fanRadiusMeters(alat), hb=halfBwFor(i);
+  const a0=az[i]-hb, a1=az[i]+hb;
   const pts=[[alon,alat]];
-  const EDGE_STEPS=8, ARC_STEP=Math.max(2,(2*HALF_BW)/40);
+  const EDGE_STEPS=8, ARC_STEP=Math.max(2,(2*hb)/40);
   for(let s=1;s<=EDGE_STEPS;s++){ const g=destPoint(alat,alon,radM*s/EDGE_STEPS,a0); pts.push([g[1],g[0]]); }
   for(let a=a0;a<=a1+1e-6;a+=ARC_STEP){ const g=destPoint(alat,alon,radM,a); pts.push([g[1],g[0]]); }
   for(let s=EDGE_STEPS-1;s>=1;s--){ const g=destPoint(alat,alon,radM*s/EDGE_STEPS,a1); pts.push([g[1],g[0]]); }
@@ -381,9 +441,82 @@ function fanToFanDist(i,j){
   return {dist:best, from:bp, to:bq};
 }
 
+/* =========================================================================
+   Legend (bottom-left). Shown while anything is drawn; the measure tool sits above it.
+   ========================================================================= */
+const legendEl=document.getElementById('legend');
+const legendBody=document.getElementById('legendBody');
+let legendUserFolded=false;     // folded by the user (header click)
+let legendAutoFolded=false;     // folded automatically because the left column ran out of room
+// 120-degree fan icon: apex at the bottom, arc on top, same shape as the fans on the map
+const legendFan=c=>'<svg class="fan" viewBox="0 0 18 12"><path d="M9 10.5 L1.21 6 A9 9 0 0 1 16.79 6 Z" fill="'+c+
+  '" fill-opacity=".32" stroke="'+c+'" stroke-width="1.3" stroke-linejoin="round"/><circle cx="9" cy="10.5" r="1.3" fill="'+c+'"/></svg>';
+const MAX_LEGEND_SETS=8;        // longer set lists end in "+N more"
+function sizeLabel(){
+  if(sizeMode==='px') return sectorRadiusPx+' px';
+  return sectorRadiusM>=1000 ? (+(sectorRadiusM/1000).toFixed(1))+' km' : sectorRadiusM+' m';
+}
+function updateLegend(){
+  const rows=drawnRows();
+  if(!rows.length && searchedSi==null){ legendEl.hidden=true; layoutLeftColumn(); return; }
+  let h='';
+  if(!rows.length){             // only the searched site's ring is on the map
+    legendBody.innerHTML='<div class="lr"><span class="ico"><span class="ring"></span></span>Searched site</div>';
+    legendEl.hidden=false; layoutLeftColumn(); return;
+  }
+  const counts={}, bws=new Set();
+  for(const i of rows){ counts[suffix[i]]=(counts[suffix[i]]||0)+1; bws.add(bwFor(i)); }
+  for(const n of [1,2,3]){
+    const c=counts[n]||0;
+    h+='<div class="lr'+(c?'':' dim')+'">'+legendFan(SEC_COLORS[n])+'Sector '+n+'<span class="k">'+c.toLocaleString()+'</span></div>';
+  }
+  // other sector numbers (4+, or IDs without a number) drawn in grey
+  const other=Object.keys(counts).filter(k=>!SEC_COLORS[k]).reduce((t,k)=>t+counts[k],0);
+  if(other) h+='<div class="lr">'+legendFan('#8b949e')+'Other<span class="k">'+other.toLocaleString()+'</span></div>';
+  h+='<div class="sep"></div>';
+  if(selected.size){
+    const ids=[...selected].sort((a,b)=>a-b);
+    const shown=ids.slice(0,MAX_LEGEND_SETS).join(', ')+(ids.length>MAX_LEGEND_SETS?' +'+(ids.length-MAX_LEGEND_SETS)+' more':'');
+    h+='<div class="lsets"><span class="sub">'+(ids.length===1?'Set':'Sets')+'</span><span class="v">'+shown+'</span></div>';
+  }
+  const bw=[...bws].sort((a,b)=>b-a).map(v=>v+'°').join(' · ');
+  h+='<div class="lr"><span class="sub">Beamwidth</span><span class="v">'+bw+'</span></div>';
+  h+='<div class="lr"><span class="sub">Fan size</span><span class="v">'+sizeLabel()+'</span></div>';
+  h+='<div class="sep"></div>';
+  if(selected.size) h+='<div class="lr"><span class="ico"><span class="dot"></span></span>Site in selected set</div>';
+  if(searchedSi!=null) h+='<div class="lr"><span class="ico"><span class="ring"></span></span>Searched site</div>';
+  legendBody.innerHTML=h;
+  legendEl.hidden=false;
+  layoutLeftColumn();
+}
+// Stack the measure bar just above the legend. If the column would reach the top-left
+// controls (small window + open measurement), fold the legend down to its header.
+function layoutLeftColumn(){
+  const mb=document.getElementById('measurebar');
+  const stageH=document.getElementById('stage').clientHeight;
+  const TOP_RESERVE=60;          // keep clear of the Map menu button
+  const place=()=>{ mb.style.bottom = legendEl.hidden ? '10px' : (10+legendEl.offsetHeight+8)+'px'; };
+  const wantFold=()=>{
+    if(legendEl.hidden) return false;
+    legendEl.classList.remove('folded');   // measure with the legend open
+    const total=10+legendEl.offsetHeight+8+mb.offsetHeight+TOP_RESERVE;
+    return total>stageH;
+  };
+  legendAutoFolded=wantFold();
+  legendEl.classList.toggle('folded', legendUserFolded||legendAutoFolded);
+  document.getElementById('legendHead').setAttribute('aria-expanded', !(legendUserFolded||legendAutoFolded));
+  place();
+}
+document.getElementById('legendHead').addEventListener('click',()=>{
+  if(legendAutoFolded && !legendUserFolded) return;   // no room to open it right now
+  legendUserFolded=!legendUserFolded;
+  layoutLeftColumn();
+});
+window.addEventListener('resize',layoutLeftColumn);
+
 function renderMeasureOut(){
   measureEdges=[];
-  if(measurePts.length===0){ measureOut.style.display='none'; return; }
+  if(measurePts.length===0){ measureOut.style.display='none'; layoutLeftColumn(); return; }
   measureOut.style.display='block';
   if(measurePts.length===1){
     const t=measurePts[0].i!=null?'site':'point';
@@ -399,19 +532,23 @@ function renderMeasureOut(){
         '<span class="msw" data-line="'+key+'" style="background:'+col+'" title="toggle line"></span>'+
         '<span class="mk">'+label+'</span> <b>'+fmtDist(dist)+'</b></div>';
     }
-    let html=row('ab','#ffffff','A \u2194 B',d);
+    let html=row('ab',abLineCol(),'A \u2194 B',d);
+    lastMeasureVals={ab:d, abEdge:null, baEdge:null, ee:null};
     if(B.i!=null){
       const fe=distToFanEdge(A.lon,A.lat,B.i);
+      lastMeasureVals.abEdge=fe.dist;
       measureEdges.push({key:'ab_edge', from:[A.lon,A.lat], to:fe.pt, col:C1});
       html+=row('ab_edge',C1,'A \u2192 B edge',fe.dist);
     }
     if(A.i!=null){
       const fe=distToFanEdge(B.lon,B.lat,A.i);
+      lastMeasureVals.baEdge=fe.dist;
       measureEdges.push({key:'ba_edge', from:[B.lon,B.lat], to:fe.pt, col:C2});
       html+=row('ba_edge',C2,'B \u2192 A edge',fe.dist);
     }
     if(A.i!=null && B.i!=null){
       const ff=fanToFanDist(A.i,B.i);
+      lastMeasureVals.ee=ff.dist;
       measureEdges.push({key:'ee', from:ff.from, to:ff.to, col:C3});
       const lbl = ff.dist<1 ? 'A edge \u2194 B edge <span class="mk">(overlap)</span>' : 'A edge \u2194 B edge';
       html+=row('ee',C3,lbl,ff.dist);
@@ -429,6 +566,7 @@ function renderMeasureOut(){
   }
   const c=document.getElementById('mClear');
   if(c) c.addEventListener('click',()=>{measurePts=[];hiddenLines.clear();renderMeasureOut();drawMeasure();});
+  layoutLeftColumn();   // the readout's height changed: re-stack the left column
 }
 
 map.getCanvas().addEventListener('click',ev=>{
@@ -444,7 +582,21 @@ map.getCanvas().addEventListener('click',ev=>{
   measurePts.push(pt);
   renderMeasureOut();
   drawMeasure();
+  if(measurePts.length===2) logMeasure();
 });
+
+// record a completed A/B measurement (exported from the Export dialog -> Measurements)
+function logMeasure(){
+  const v=lastMeasureVals; if(!v) return;
+  const desc=p=> p.i!=null
+    ? {kind:'site', site:sites[siteOf[p.i]], sector:rawSecId(p.i), set:setId[p.i], bw:bwFor(p.i), lat:p.lat, lon:p.lon}
+    : {kind:'point', site:'', sector:'', set:'', bw:'', lat:p.lat, lon:p.lon};
+  measureLog.push({
+    at:new Date(), a:desc(measurePts[0]), b:desc(measurePts[1]),
+    ab:v.ab, abEdge:v.abEdge, baEdge:v.baEdge, ee:v.ee,
+    size: sizeMode==='m' ? sectorRadiusM : sectorRadiusPx, unit: sizeMode
+  });
+}
 
 /* =========================================================================
    Hover tooltip (native feature query)
@@ -454,49 +606,133 @@ function compass(deg){
   const dirs=['N','NE','E','SE','S','SW','W','NW'];
   return dirs[Math.round(((deg%360)/45))%8];
 }
-let tipLastIdx=null;   // cache: which sector's content is currently in the tooltip
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let tipLastKey=null;   // cache: what's currently in the tooltip ('sec:<row>' or 'site:<idx>:<state>')
+const DOT_HIT_PX=9;    // hover/click radius around a yellow site dot (dots themselves are ~3px)
+
+// nearest site dot under the cursor (dotList is rebuilt with the layers in map.js)
+function dotAt(mx,my){
+  let best=null, bd=DOT_HIT_PX;
+  for(const d of dotList){
+    const p=map.project([d.lon,d.lat]);
+    const dist=Math.hypot(mx-p.x,my-p.y);
+    if(dist<=bd){ bd=dist; best=d; }
+  }
+  return best;
+}
+function sectorTipHtml(i){
+  const col=colorFor(i), dir=compass(az[i]);
+  return '<div class="thd"><span class="tsw" style="background:'+col+'"></span>'+
+    '<span class="sid">'+esc(rawSecId(i))+'</span></div>'+
+    '<div class="trow"><span class="tk">Set</span><span class="tv">'+setId[i]+'</span></div>'+
+    '<div class="trow"><span class="tk">Azimuth</span><span class="tv">'+fmtAz(az[i])+'\u00b0 '+dir+'</span></div>'+
+    '<div class="trow"><span class="tk">Beamwidth</span><span class="tv">'+bwFor(i)+'\u00b0</span></div>'+
+    '<div class="trow"><span class="tk">Lat, Lon</span><span class="tv">'+lat[i].toFixed(5)+', '+lon[i].toFixed(5)+'</span></div>';
+}
+function siteTipHtml(d){
+  const rows=siteSecIdx(d.si);
+  let h='<div class="thd"><span class="tdot"></span><span class="sid">'+esc(sites[d.si])+'</span></div>'+
+    '<table class="ttbl"><thead><tr><th>Sector ID</th><th>Set ID</th><th>Az</th></tr></thead><tbody>';
+  for(const i of rows){
+    h+='<tr><td><span class="tsw" style="background:'+colorFor(i)+'"></span>'+esc(rawSecId(i))+'</td>'+
+       '<td>'+setId[i]+'</td><td>'+fmtAz(az[i])+'\u00b0</td></tr>';
+  }
+  h+='</tbody></table>';
+  if(d.searched && !measureMode)
+    h+='<div class="thint">Click to '+(searchedShowSecs?'hide':'show')+' this site\'s sectors</div>';
+  return h;
+}
+function placeTip(ev){
+  const rect=map.getCanvas().getBoundingClientRect();
+  const mx=ev.point.x, my=ev.point.y;
+  const tw=tip.offsetWidth, th=tip.offsetHeight, gap=14;
+  let x=mx+gap, y=my+gap;
+  if(x+tw>rect.width-6) x=mx-gap-tw;
+  if(y+th>rect.height-6) y=my-gap-th;
+  if(x<6) x=6; if(y<6) y=6;
+  tip.style.left=x+'px'; tip.style.top=y+'px';
+  tip.classList.add('show');
+}
 map.on('mousemove',ev=>{
+  if(!layersReady || !dataLoaded){ hideTip(); return; }
+  const canvas=map.getCanvas();
+  // 1) site dots take priority. The tooltip ignores the mouse, so it can't block measure clicks.
+  const d=dotAt(ev.point.x, ev.point.y);
+  if(d){
+    const key='site:'+d.si+':'+(d.searched?(searchedShowSecs?1:0):'-')+':'+(measureMode?1:0);
+    if(key!==tipLastKey){ tipLastKey=key; tip.innerHTML=siteTipHtml(d); tip.classList.add('wide'); }
+    placeTip(ev);
+    if(!measureMode) canvas.style.cursor = d.searched ? 'pointer' : '';
+    return;
+  }
+  // 2) sector fans (not while measuring). Fans aren't clickable, so the cursor stays normal.
   if(measureMode){ hideTip(); return; }
-  if(!layersReady || selected.size===0){ hideTip(); return; }
-  const feats=map.queryRenderedFeatures(ev.point,{layers:[LYR_FILL]});
+  canvas.style.cursor='';
+  const feats=drawnRowsCount()>0 ? map.queryRenderedFeatures(ev.point,{layers:[LYR_FILL]}) : [];
   if(feats.length){
-    const i=feats[0].properties.i;
-    if(i!==tipLastIdx){           // only rebuild DOM when the sector changes (anti-flicker)
-      tipLastIdx=i;
-      const col=colorFor(i), dir=compass(az[i]);
-      tip.innerHTML=
-        '<div class="thd"><span class="tsw" style="background:'+col+'"></span>'+
-        '<span class="sid">'+secId(i)+'</span></div>'+
-        '<div class="trow"><span class="tk">Set</span><span class="tv">'+setId[i]+'</span></div>'+
-        '<div class="trow"><span class="tk">Azimuth</span><span class="tv">'+az[i]+'\u00b0 '+dir+'</span></div>'+
-        '<div class="trow"><span class="tk">Beamwidth</span><span class="tv">'+beamwidth+'\u00b0</span></div>'+
-        '<div class="trow"><span class="tk">Lat, Lon</span><span class="tv">'+lat[i].toFixed(5)+', '+lon[i].toFixed(5)+'</span></div>';
-    }
-    // position every move (cheap)
-    const rect=map.getCanvas().getBoundingClientRect();
-    const mx=ev.point.x, my=ev.point.y;
-    const tw=tip.offsetWidth, th=tip.offsetHeight, gap=14;
-    let x=mx+gap, y=my+gap;
-    if(x+tw>rect.width-6) x=mx-gap-tw;
-    if(y+th>rect.height-6) y=my-gap-th;
-    if(x<6) x=6; if(y<6) y=6;
-    tip.style.left=x+'px'; tip.style.top=y+'px';
-    tip.classList.add('show');
-    map.getCanvas().style.cursor='pointer';
+    const i=feats[0].properties.i, key='sec:'+i;
+    if(key!==tipLastKey){ tipLastKey=key; tip.innerHTML=sectorTipHtml(i); tip.classList.remove('wide'); }
+    placeTip(ev);
   } else {
     hideTip();
-    map.getCanvas().style.cursor='';
   }
 });
-function hideTip(){ tip.classList.remove('show'); tipLastIdx=null; }
+function hideTip(){ tip.classList.remove('show'); tipLastKey=null; }
+
+// Only the searched site's dot is clickable: it shows/hides that site's own sectors.
+// Ignored while measuring, so a measure click on the dot never toggles anything.
+map.on('click',ev=>{
+  if(measureMode || !dataLoaded) return;
+  const d=dotAt(ev.point.x, ev.point.y);
+  if(!d || !d.searched) return;
+  searchedShowSecs=!searchedShowSecs;
+  rebuildLayers();
+  tipLastKey=null;
+  tip.innerHTML=siteTipHtml(d); placeTip(ev);
+});
 
 /* =========================================================================
-   Sidebar collapse
+   Theme: System (default) / Light / Dark
+   The initial theme is applied by a small script in index.html before the page paints.
+   'system' follows the OS setting live, through the prefers-color-scheme media query.
+   ========================================================================= */
+const THEME_KEY='spv-theme';
+const themeMQ=window.matchMedia('(prefers-color-scheme: dark)');
+let themePref='system';
+try{ themePref=localStorage.getItem(THEME_KEY)||'system'; }catch(e){}
+function applyTheme(animate){
+  const dark = themePref==='dark' || (themePref==='system' && themeMQ.matches);
+  if(animate){ document.body.classList.add('theme-anim'); setTimeout(()=>document.body.classList.remove('theme-anim'),260); }
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  if(typeof renderMeasureOut==='function' && measurePts.length===2){ renderMeasureOut(); drawMeasure(); }
+  document.querySelectorAll('#themeTog button').forEach(b=>{
+    const on=b.dataset.theme===themePref;
+    b.classList.toggle('active',on); b.setAttribute('aria-checked',on);
+  });
+}
+document.getElementById('themeTog').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-theme]'); if(!b || b.dataset.theme===themePref) return;
+  themePref=b.dataset.theme;
+  try{ localStorage.setItem(THEME_KEY,themePref); }catch(err){}
+  applyTheme(true);
+});
+// follow OS changes while on System
+themeMQ.addEventListener('change',()=>{ if(themePref==='system') applyTheme(true); });
+applyTheme(false);
+
+/* =========================================================================
+   Sidebar collapse  (button, or the [ key)
    ========================================================================= */
 const appEl=document.getElementById('app');
 const sidebarEl=document.getElementById('sidebar');
-document.getElementById('sidebarToggle').addEventListener('click',()=>{
-  appEl.classList.toggle('collapsed');
+function toggleSidebar(){ appEl.classList.toggle('collapsed'); }
+document.getElementById('sidebarToggle').addEventListener('click',toggleSidebar);
+document.addEventListener('keydown',e=>{
+  if(e.key!=='[' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t=document.activeElement && document.activeElement.tagName;
+  if(t==='INPUT' || t==='TEXTAREA' || t==='SELECT') return;            // typing, not a shortcut
+  if(!document.getElementById('exportModal').hidden) return;           // dialog open
+  e.preventDefault(); toggleSidebar();
 });
 sidebarEl.addEventListener('transitionend',ev=>{
   if(ev.propertyName!=='width' && ev.propertyName!=='height') return;
@@ -558,9 +794,30 @@ dropzone.addEventListener('drop',e=>{
    ========================================================================= */
 const q=document.getElementById('q'),go=document.getElementById('go'),resBox=document.getElementById('results');
 function flyToSite(siteName){
-  for(let i=0;i<N;i++){ if(sites[siteOf[i]]===siteName){ searchedSap=siteName; map.flyTo({center:[lon[i],lat[i]],zoom:15}); rebuildLayers(); return true; } }
-  return false;
+  const si=siteIndexByName.get(String(siteName).toUpperCase());
+  if(si===undefined) return false;
+  const i=siteSecList[siteSecStart[si]];
+  searchedSap=sites[si]; searchedSi=si; searchedShowSecs=false;   // new search starts with its sectors hidden
+  map.flyTo({center:[lon[i],lat[i]],zoom:15}); rebuildLayers();
+  syncSearchClear();
+  return true;
 }
+// remove the searched site from the map (its ring, highlight and any shown sectors)
+function clearSearchedSite(){
+  if(searchedSi==null) return;
+  searchedSap=null; searchedSi=null; searchedShowSecs=false;
+  q.value=''; resBox.style.display='none';
+  hideTip();
+  rebuildLayers();
+  syncSearchClear();
+}
+// the × in the search box is shown only while a site is searched
+function syncSearchClear(){
+  const b=document.getElementById('qClear');
+  b.hidden = searchedSi==null;
+  q.classList.toggle('has-clear', !b.hidden);
+}
+document.getElementById('qClear').addEventListener('click',clearSearchedSite);
 
 // ---- search mode (Site / Set) ----
 let searchMode='site';
@@ -591,15 +848,16 @@ function doSearchSet(){
   if(!term) return;
   const id=parseInt(term,10);
   if(!Number.isFinite(id) || String(id)!==term.replace(/^0+(?=\d)/,'')){
-    resBox.innerHTML='<div>Enter a numeric set ID</div>'; resBox.style.display='block'; return;
+    resBox.style.display='none'; toast('Enter a numeric set ID','warn'); return;
   }
   // does this set exist in the data?
-  let exists=false;
-  for(let i=0;i<N;i++){ if(setId[i]===id){ exists=true; break; } }
-  if(!exists){ resBox.innerHTML='<div>No set '+id+' in data</div>'; resBox.style.display='block'; return; }
-  if(selected.has(id)){ resBox.innerHTML='<div>Set '+id+' already selected</div>'; resBox.style.display='block'; return; }
+  const exists=setMembers.has(id);
+  if(!exists){ resBox.style.display='none'; toast('Set '+id+' not found in the data','warn'); return; }
+  if(selected.has(id)){ resBox.style.display='none'; toast('Set '+id+' is already selected','info'); return; }
   selectSet(id);
   resBox.style.display='none';
+  const m=setMembers.get(id), bwSet=[...new Set(m.map(bwFor))].map(v=>v+'°').join('/');
+  toast('Set '+id+' added','ok',m.length+' sector'+(m.length===1?'':'s')+' · '+bwSet);
 }
 
 function doSearch(){
@@ -612,7 +870,7 @@ function doSearch(){
   }
   const t=term.toLowerCase(),matches=[];
   for(let s=0;s<sites.length&&matches.length<50;s++) if(sites[s].toLowerCase().includes(t)) matches.push(sites[s]);
-  if(matches.length===0){resBox.innerHTML='<div>No matching site</div>';resBox.style.display='block';return;}
+  if(matches.length===0){resBox.style.display='none';toast('No site matches “'+term+'”','warn');return;}
   if(matches.length===1){flyToSite(matches[0]);resBox.style.display='none';return;}
   resBox.innerHTML=matches.map(m=>'<div data-s="'+m+'">'+m+'</div>').join('');
   resBox.style.display='block';
@@ -621,4 +879,7 @@ function doSearch(){
   }));
 }
 go.addEventListener('click',doSearch);
-q.addEventListener('keydown',e=>{if(e.key==='Enter')doSearch();});
+q.addEventListener('keydown',e=>{
+  if(e.key==='Enter') doSearch();
+  else if(e.key==='Escape') clearSearchedSite();
+});

@@ -24,12 +24,94 @@ class ZoomReadout {
   }
   onRemove(){ this._c.parentNode.removeChild(this._c); this._map=undefined; }
 }
+// Fit to selection: zooms to everything drawn (selected sets + searched site);
+// with nothing drawn, to the whole loaded dataset.
+class FitControl {
+  onAdd(m){
+    this._c=document.createElement('div');
+    this._c.className='maplibregl-ctrl maplibregl-ctrl-group fitctrl';
+    this._c.innerHTML='<button type="button" title="Fit to selection" aria-label="Fit to selection">'+
+      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M1.5 1a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0v-4A1.5 1.5 0 0 1 1.5 0h4a.5.5 0 0 1 0 1zM10 .5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 16 1.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5M.5 10a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 0 14.5v-4a.5.5 0 0 1 .5-.5m15 0a.5.5 0 0 1 .5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5"/></svg></button>';
+    this._c.querySelector('button').addEventListener('click',()=>fitToSelection());
+    return this._c;
+  }
+  onRemove(){ this._c.remove(); }
+}
 map.addControl(new ZoomReadout(),'bottom-right');
 map.addControl(new maplibregl.NavigationControl(),'bottom-right');
+map.addControl(new FitControl(),'bottom-right');
+// place the fit button between the zoom readout and the +/- buttons
+{ const corner=document.querySelector('.maplibregl-ctrl-bottom-right'), fit=corner&&corner.querySelector('.fitctrl'),
+    nav=corner&&[...corner.children].find(c=>c.querySelector('.maplibregl-ctrl-zoom-in')); if(fit&&nav) corner.insertBefore(fit,nav); }
 
 function updateZoomLabel(){
   const el=document.getElementById('zval');
   if(el) el.textContent=map.getZoom().toFixed(1);
+}
+
+function fitToSelection(){
+  if(typeof dataLoaded==='undefined' || !dataLoaded){ toast('Load a CSV first','warn'); return; }
+  const rows=drawnRows();
+  const pts=[];
+  for(const i of rows){
+    pts.push([lon[i],lat[i]]);
+    // include the fan tips so the whole fan fits, not just the site
+    const r=fanRadiusMeters(lat[i]);
+    for(const a of [az[i]-halfBwFor(i), az[i], az[i]+halfBwFor(i)]){ const g=destPoint(lat[i],lon[i],r,a); pts.push([g[1],g[0]]); }
+  }
+  if(searchedSi!=null && !rows.length){ const i=siteSecList[siteSecStart[searchedSi]]; pts.push([lon[i],lat[i]]); }
+  if(!pts.length){ fitToData(); toast('Nothing selected · showing all data','info'); return; }
+  let w=Infinity,s=Infinity,e=-Infinity,n=-Infinity;
+  for(const [x,y] of pts){ if(x<w)w=x; if(x>e)e=x; if(y<s)s=y; if(y>n)n=y; }
+  // leave room for the legend (bottom-left) and the controls (right)
+  map.fitBounds([[w,s],[e,n]],{padding:{top:60,bottom:60,left:legendEl.hidden?60:200,right:80},maxZoom:14,duration:600});
+}
+
+/* =========================================================================
+   Toasts: short messages at the top centre of the map
+   kind: 'ok' (green) | 'warn' (amber) | 'info' (blue)
+   ========================================================================= */
+const TOAST_ICONS={
+  ok:'<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0m-3.97-3.03a.75.75 0 0 0-1.08.022L7.477 9.417 5.384 7.323a.75.75 0 0 0-1.06 1.06L6.97 11.03a.75.75 0 0 0 1.079-.02l3.992-4.99a.75.75 0 0 0-.01-1.05z"/></svg>',
+  warn:'<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5m.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2"/></svg>',
+  info:'<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16m.93-9.412-1 4.705c-.07.34.029.533.304.533.194 0 .487-.07.686-.246l-.088.416c-.287.346-.92.598-1.465.598-.703 0-1.002-.422-.808-1.319l.738-3.468c.064-.293.006-.399-.287-.47l-.451-.081.082-.381 2.29-.287zM8 5.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2"/></svg>'
+};
+function toast(msg, kind, extra){
+  kind=kind||'ok';
+  const box=document.getElementById('toasts');
+  while(box.children.length>=3) box.firstChild.remove();       // keep at most 3 on screen
+  const t=document.createElement('div');
+  t.className='toast '+kind;
+  t.innerHTML=TOAST_ICONS[kind]+'<span></span>'+(extra?'<span class="tx"></span>':'');
+  t.children[1].textContent=msg;
+  if(extra) t.children[2].textContent=extra;
+  box.appendChild(t);
+  requestAnimationFrame(()=>t.classList.add('show'));
+  setTimeout(()=>{ t.classList.remove('show'); setTimeout(()=>t.remove(),220); }, kind==='warn'?4000:2800);
+}
+
+/* =========================================================================
+   Cursor coordinates (bottom of the map); click copies them
+   ========================================================================= */
+const coordPill=document.getElementById('coordPill'), coordTxt=document.getElementById('coordTxt');
+let lastCoord=null;
+map.on('mousemove',e=>{
+  lastCoord=[e.lngLat.lat,e.lngLat.lng];
+  coordTxt.textContent=lastCoord[0].toFixed(5)+', '+lastCoord[1].toFixed(5);
+  coordPill.hidden=false;
+});
+coordPill.addEventListener('click',()=>{
+  if(!lastCoord) return;
+  const s=lastCoord[0].toFixed(5)+', '+lastCoord[1].toFixed(5);
+  const done=()=>toast('Coordinates copied','ok',s);
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).then(done,()=>fallbackCopy(s,done));
+  else fallbackCopy(s,done);
+});
+function fallbackCopy(s,done){
+  const ta=document.createElement('textarea'); ta.value=s; ta.style.position='fixed'; ta.style.opacity='0';
+  document.body.appendChild(ta); ta.select();
+  try{ document.execCommand('copy'); done(); }catch(e){ toast('Could not copy','warn'); }
+  ta.remove();
 }
 
 /* =========================================================================
@@ -68,12 +150,12 @@ function fanRadiusMeters(lati){
   return pxPerM>0 ? sectorRadiusPx/pxPerM : 0;
 }
 
-// build a geodesic fan polygon (GeoJSON ring) for sector i
+// build a geodesic fan polygon (GeoJSON ring) for sector i, at its own beamwidth
 function fanPolygon(i){
-  const la=lat[i], lo=lon[i];
+  const la=lat[i], lo=lon[i], hb=halfBwFor(i);
   const radM=fanRadiusMeters(la);
-  const a0=az[i]-HALF_BW, a1=az[i]+HALF_BW;
-  const step=Math.max(2,(2*HALF_BW)/48);
+  const a0=az[i]-hb, a1=az[i]+hb;
+  const step=Math.max(2,(2*hb)/48);
   const ring=[[lo,la]];
   for(let a=a0;a<=a1+1e-6;a+=step){
     const g=destPoint(la,lo,radM,a);
@@ -83,39 +165,53 @@ function fanPolygon(i){
   return ring;
 }
 
+// rows whose fans are drawn: every sector of the selected sets, plus the searched
+// site's own sectors when its dot has been clicked on
+function drawnRows(){
+  if(!dataLoaded) return [];
+  const out=[], seen=new Set();
+  for(const sid of selected){ const m=setMembers.get(sid); if(m) for(const i of m){ out.push(i); seen.add(i); } }
+  if(searchedShowSecs && searchedSi!=null)
+    for(const i of siteSecIdx(searchedSi)) if(!seen.has(i)) out.push(i);
+  return out;
+}
+let drawnCount=0;
+function drawnRowsCount(){ return drawnCount; }
+
+// site dots on the map, kept for hover / click hit-testing in app.js:
+// { si, lon, lat, searched }
+let dotList=[];
+
 // (re)build the GeoJSON for selected sets + site dots, and push to the sources
 function rebuildLayers(){
   if(!layersReady) return;
   updateZoomLabel();
   const fanFeats=[], dotSites=new Map();
-  if(selected.size>0){
-    for(let i=0;i<N;i++){
-      if(!selected.has(setId[i])) continue;
-      fanFeats.push({
-        type:'Feature',
-        properties:{ i, color:colorFor(i) },
-        geometry:{ type:'Polygon', coordinates:[fanPolygon(i)] }
-      });
-      dotSites.set(siteOf[i],[lon[i],lat[i]]);
-    }
+  for(const i of drawnRows()){
+    fanFeats.push({
+      type:'Feature',
+      properties:{ i, color:colorFor(i) },
+      geometry:{ type:'Polygon', coordinates:[fanPolygon(i)] }
+    });
+    if(selected.has(setId[i])) dotSites.set(siteOf[i],[lon[i],lat[i]]);
   }
+  drawnCount=fanFeats.length;
   const dotFeats=[];
+  dotList=[];
   for(const [si,ll] of dotSites){
     dotFeats.push({type:'Feature',properties:{ring:0},geometry:{type:'Point',coordinates:ll}});
+    if(si!==searchedSi) dotList.push({si, lon:ll[0], lat:ll[1], searched:false});
   }
-  if(searchedSap!==null){
-    const idx=sites.indexOf(searchedSap);
-    if(idx>=0){
-      for(let i=0;i<N;i++){ if(siteOf[i]===idx){
-        dotFeats.push({type:'Feature',properties:{ring:1},geometry:{type:'Point',coordinates:[lon[i],lat[i]]}});
-        break;
-      }}
-    }
+  if(searchedSi!=null){
+    const i=siteSecList[siteSecStart[searchedSi]];
+    dotFeats.push({type:'Feature',properties:{ring:1,on:searchedShowSecs?1:0},geometry:{type:'Point',coordinates:[lon[i],lat[i]]}});
+    dotList.push({si:searchedSi, lon:lon[i], lat:lat[i], searched:true});
   }
   map.getSource(SRC_FANS).setData({type:'FeatureCollection',features:fanFeats});
   map.getSource(SRC_DOTS).setData({type:'FeatureCollection',features:dotFeats});
   document.getElementById('vis').textContent=fanFeats.length.toLocaleString();
   drawMeasure();
+  updateLegend();   // the legend describes exactly what was just drawn
 }
 
 function addLayers(){
@@ -128,7 +224,8 @@ function addLayers(){
   map.addSource(SRC_DOTS,{type:'geojson',data:{type:'FeatureCollection',features:[]}});
   map.addLayer({ id:LYR_RING, type:'circle', source:SRC_DOTS,
     filter:['==',['get','ring'],1],
-    paint:{ 'circle-radius':9, 'circle-color':'rgba(0,0,0,0)',
+    // ring around the searched site; lightly filled while its own sectors are shown
+    paint:{ 'circle-radius':9, 'circle-color':['case',['==',['get','on'],1],'rgba(255,213,0,0.22)','rgba(0,0,0,0)'],
             'circle-stroke-color':SITE_DOT, 'circle-stroke-width':1.6 } });
   map.addLayer({ id:LYR_DOTS, type:'circle', source:SRC_DOTS,
     paint:{ 'circle-radius':['case',['==',['get','ring'],1],5,3.2],
@@ -217,15 +314,41 @@ const styleWrap=styleSelEl.closest('.selectwrap');
 styleSelEl.addEventListener('focus',()=>styleWrap&&styleWrap.classList.add('open'));
 styleSelEl.addEventListener('blur',()=>styleWrap&&styleWrap.classList.remove('open'));
 styleSelEl.addEventListener('change',()=>styleWrap&&styleWrap.classList.remove('open'));
+// Satellite basemap: Esri World Imagery raster tiles, with Esri's boundaries & place-names
+// overlay on top (toggled by the "Satellite place names" switch). Attribution per Esri terms.
+const ESRI='https://server.arcgisonline.com/ArcGIS/rest/services/';
+function satelliteStyle(){
+  return { version:8,
+    sources:{
+      'esri-imagery':{ type:'raster', tileSize:256, maxzoom:19,
+        attribution:'Imagery © <a href="https://www.esri.com">Esri</a>, Maxar, Earthstar Geographics, and the GIS User Community',
+        tiles:[ESRI+'World_Imagery/MapServer/tile/{z}/{y}/{x}'] },
+      'esri-labels':{ type:'raster', tileSize:256, maxzoom:19,
+        tiles:[ESRI+'Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'] }
+    },
+    layers:[
+      { id:'esri-imagery', type:'raster', source:'esri-imagery' },
+      { id:'esri-labels', type:'raster', source:'esri-labels',
+        layout:{ visibility: satLabelsEl.checked ? 'visible' : 'none' } }
+    ] };
+}
+const satLabelsEl=document.getElementById('satLabels');
+const satLabelsRow=document.getElementById('satLabelsRow');
+satLabelsEl.addEventListener('change',()=>{
+  if(map.getLayer('esri-labels')) map.setLayoutProperty('esri-labels','visibility',satLabelsEl.checked?'visible':'none');
+});
 styleSelEl.addEventListener('change',e=>{
-  const key=e.target.value;
+  const key=e.target.value, sat = key==='satellite';
   layersReady=false;
+  // satellite has no vector labels: hide the Places/POI chips, show the place-names switch instead
+  document.getElementById('mmLabels').hidden = sat;
+  satLabelsRow.hidden = !sat;
   map.once('idle',()=>{
     if(!map.getSource(SRC_FANS)){ addLayers(); rebuildLayers(); }
     if(currentProjection==='globe') map.setProjection({type:'globe'});
-    applyLabelVisibility();   // re-apply label prefs to the new style's layers
+    if(!sat) applyLabelVisibility();   // re-apply label prefs to the new style's layers
   });
-  map.setStyle(OFM+key);
+  map.setStyle(sat ? satelliteStyle() : OFM+key);
 });
 
 // projection toggle (flat Mercator / globe)
@@ -242,6 +365,24 @@ function setProjection(type){
 }
 projMercator.addEventListener('click',()=>setProjection('mercator'));
 projGlobe.addEventListener('click',()=>setProjection('globe'));
+
+// interface font (Map menu). Saved choice is applied early by the script in index.html.
+const FONT_KEY='spv-font', FONTS=['IBM Plex Sans','Roboto','Barlow','Jost'];
+function applyFont(name){
+  if(!FONTS.includes(name)) name='IBM Plex Sans';
+  document.documentElement.style.setProperty('--ui-font',"'"+name+"'");
+  document.querySelectorAll('#fontGrid .fontchip').forEach(b=>{
+    const on=b.dataset.font===name; b.classList.toggle('on',on); b.setAttribute('aria-checked',on);
+  });
+  // the legend positions the measure bar from its height, which the font can change
+  if(document.fonts) document.fonts.ready.then(()=>{ if(typeof layoutLeftColumn==='function') layoutLeftColumn(); });
+}
+document.getElementById('fontGrid').addEventListener('click',e=>{
+  const b=e.target.closest('.fontchip'); if(!b) return;
+  try{ localStorage.setItem(FONT_KEY,b.dataset.font); }catch(err){}
+  applyFont(b.dataset.font);
+});
+applyFont((()=>{ try{ return localStorage.getItem(FONT_KEY); }catch(e){ return null; } })());
 
 // label category chips (checkbox hidden; chip .on class shows state)
 [['lblPlace','place'],['lblPoi','poi'],['lblRoad','road'],['lblTransit','transit']].forEach(([id,cat])=>{

@@ -7,6 +7,19 @@
 <link href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet">
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
   <link rel="stylesheet" href="css/styles.css">
+  <script>
+    /* Apply the theme before the page paints (no flash of the wrong theme).
+       Saved choice: 'system' (default), 'light' or 'dark'. 'system' follows the OS setting. */
+    (function(){
+      var pref='system';
+      try{ pref=localStorage.getItem('spv-theme')||'system'; }catch(e){}
+      var dark = pref==='dark' || (pref==='system' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      /* saved interface font (default IBM Plex Sans, set in styles.css) */
+      var f=null; try{ f=localStorage.getItem('spv-font'); }catch(e){}
+      if(f && /^(IBM Plex Sans|Roboto|Barlow|Jost)$/.test(f)) document.documentElement.style.setProperty('--ui-font',"'"+f+"'");
+    })();
+  </script>
 </head>
 <body>
 <div id="app">
@@ -14,7 +27,7 @@
     <div id="map"></div>
     <canvas id="overlay"></canvas>
     <div id="tip"></div>
-    <button id="sidebarToggle" title="Toggle panel" aria-label="Toggle panel"><span class="chev"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/></svg></span></button>
+    <button id="sidebarToggle" title="Toggle panel ( [ )" aria-label="Toggle panel"><span class="chev"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/></svg></span></button>
     <div id="mapmenu">
       <button id="mapMenuBtn" title="Map options"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M15.817.113A.5.5 0 0 1 16 .5v14a.5.5 0 0 1-.402.49l-5 1a.5.5 0 0 1-.196 0L5.5 15.01l-4.902.98A.5.5 0 0 1 0 15.5v-14a.5.5 0 0 1 .402-.49l5-1a.5.5 0 0 1 .196 0L10.5.99l4.902-.98a.5.5 0 0 1 .415.103M10 1.91l-4-.8v12.98l4 .8zm1 12.98 4-.8V1.11l-4 .8zm-6-.8V1.11l-4 .8v12.98z"/></svg> <span class="mm-chev"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" fill="currentColor" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg></span></button>
       <div id="mapMenuPanel" class="mm-panel" hidden>
@@ -31,9 +44,15 @@
                 <option value="liberty">Liberty — detailed streets</option>
                 <option value="bright">Bright — colourful OSM</option>
               </optgroup>
+              <optgroup label="Imagery">
+                <option value="satellite">Satellite — Esri World Imagery</option>
+              </optgroup>
             </select>
             <span class="selectcaret"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/></svg></span>
           </div>
+          <!-- shown only with the satellite basemap -->
+          <label class="satrow" id="satLabelsRow" hidden><span>Satellite place names</span>
+            <input type="checkbox" id="satLabels" checked><span class="swt"></span></label>
         </div>
         <div class="mm-section">
           <div class="mm-label">Projection</div>
@@ -51,7 +70,25 @@
             <label class="lblchip" data-cat="transit"><input type="checkbox" id="lblTransit">Transit</label>
           </div>
         </div>
+        <div class="mm-section">
+          <div class="mm-label">Font</div>
+          <div class="fontgrid" id="fontGrid" role="radiogroup" aria-label="Interface font">
+            <button class="fontchip" data-font="IBM Plex Sans" style="font-family:'IBM Plex Sans'">IBM Plex Sans</button>
+            <button class="fontchip" data-font="Roboto" style="font-family:'Roboto'">Roboto</button>
+            <button class="fontchip" data-font="Barlow" style="font-family:'Barlow'">Barlow</button>
+            <button class="fontchip" data-font="Jost" style="font-family:'Jost'">Jost</button>
+          </div>
+        </div>
       </div>
+    </div>
+    <!-- cursor coordinates (bottom edge of the map); click to copy -->
+    <button id="coordPill" title="Click to copy coordinates" hidden><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path d="M8.5.5a.5.5 0 0 0-1 0v.518A7 7 0 0 0 1.018 7.5H.5a.5.5 0 0 0 0 1h.518A7 7 0 0 0 7.5 14.982v.518a.5.5 0 0 0 1 0v-.518A7 7 0 0 0 14.982 8.5h.518a.5.5 0 0 0 0-1h-.518A7 7 0 0 0 8.5 1.018zm-6.48 7A6 6 0 0 1 7.5 2.02v.48a.5.5 0 0 0 1 0v-.48a6 6 0 0 1 5.48 5.48h-.48a.5.5 0 0 0 0 1h.48a6 6 0 0 1-5.48 5.48v-.48a.5.5 0 0 0-1 0v.48A6 6 0 0 1 2.02 8.5h.48a.5.5 0 0 0 0-1zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4"/></svg><span id="coordTxt">—</span><span class="cp"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1z"/><path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0z"/></svg></span></button>
+    <!-- toast messages (top centre of the map) -->
+    <div id="toasts" aria-live="polite"></div>
+    <!-- Legend: bottom-left corner, shown while something is drawn. The measure tool sits above it. -->
+    <div id="legend" hidden>
+      <button class="lh" id="legendHead" aria-expanded="true" title="Fold / unfold legend"><span>Legend</span><span class="lchev"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" fill="currentColor" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg></span></button>
+      <div class="lb" id="legendBody"></div>
     </div>
     <div id="measurebar">
       <button id="measureBtn" title="Measure distance"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path d="M1 0a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5v-1H2v-1h4v-1H4v-1h2v-1H2v-1h4V9H4V8h2V7H2V6h4V2h1v4h1V4h1v2h1V2h1v4h1V4h1v2h1V2h1v4h1V1a1 1 0 0 0-1-1z"/></svg></button>
@@ -63,7 +100,8 @@
         <h2>Load sector data</h2>
         <p>Choose a CSV file with these columns (any of the listed names, case-insensitive):<br>
         <code>sap_id | site_id</code>, <code>sector_id | uid</code>, <code>azimuth | az</code>,
-        <code>latitude | lat</code>, <code>longitude | long | lon</code>, <code>set_id</code></p>
+        <code>latitude | lat</code>, <code>longitude | long | lon</code>, <code>set_id</code><br>
+        Optional: <code>site_type | sector_count | sec_count</code> (2 or 3; draws each set at its real beamwidth)</p>
         <button id="pickBtn">Choose CSV file</button>
         <div class="pdrop">or drag &amp; drop a .csv here</div>
         <div id="perr"></div>
@@ -76,6 +114,14 @@
     <div id="ctrl">
       <div class="hdr">
         <h1>Sector Coverage Map</h1>
+        <div class="hdr-r">
+        <div class="themetog" id="themeTog" role="radiogroup" aria-label="Theme">
+          <button data-theme="system" title="Theme: System (follows Windows)" aria-label="System theme"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path d="M0 4s0-2 2-2h12s2 0 2 2v6s0 2-2 2h-4q0 1 .25 1.5H11a.5.5 0 0 1 0 1H5a.5.5 0 0 1 0-1h.75Q6 13 6 12H2s-2 0-2-2zm1.398-.855a.76.76 0 0 0-.254.302A1.5 1.5 0 0 0 1 4.01V10c0 .325.078.502.145.602q.105.156.302.254a1.5 1.5 0 0 0 .538.143L2.01 11H14c.325 0 .502-.078.602-.145a.76.76 0 0 0 .254-.302 1.5 1.5 0 0 0 .143-.538L15 9.99V4c0-.325-.078-.502-.145-.602a.76.76 0 0 0-.302-.254A1.5 1.5 0 0 0 13.99 3H2c-.325 0-.502.078-.602.145"/></svg></button>
+          <button data-theme="light" title="Theme: Light" aria-label="Light theme"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16"><path d="M8 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6m0 1a4 4 0 1 0 0-8 4 4 0 0 0 0 8M8 0a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 0m0 13a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 13m8-5a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2a.5.5 0 0 1 .5.5M3 8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2A.5.5 0 0 1 3 8m10.657-5.657a.5.5 0 0 1 0 .707l-1.414 1.415a.5.5 0 1 1-.707-.708l1.414-1.414a.5.5 0 0 1 .707 0m-9.193 9.193a.5.5 0 0 1 0 .707L3.05 13.657a.5.5 0 0 1-.707-.707l1.414-1.414a.5.5 0 0 1 .707 0m9.193 2.121a.5.5 0 0 1-.707 0l-1.414-1.414a.5.5 0 0 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .707M4.464 4.465a.5.5 0 0 1-.707 0L2.343 3.05a.5.5 0 1 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .708"/></svg></button>
+          <button data-theme="dark" title="Theme: Dark" aria-label="Dark theme"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path d="M6 .278a.77.77 0 0 1 .08.858 7.2 7.2 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277q.792-.001 1.533-.16a.79.79 0 0 1 .81.316.73.73 0 0 1-.031.893A8.35 8.35 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.75.75 0 0 1 6 .278M4.858 1.311A7.27 7.27 0 0 0 1.025 7.71c0 4.02 3.279 7.276 7.319 7.276a7.32 7.32 0 0 0 5.205-2.162q-.506.063-1.029.063c-4.61 0-8.343-3.714-8.343-8.29 0-1.167.242-2.278.681-3.286"/></svg></button>
+        </div>
+        <button id="exportBtn" title="Export" aria-label="Export" disabled><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/><path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/></svg></button>
+        </div>
       </div>
       <div class="search">
         <div class="searchmode">
@@ -84,6 +130,7 @@
         </div>
         <div class="searchbox">
           <input id="q" placeholder="Search SAP / site ID..." autocomplete="off">
+          <button id="qClear" title="Clear searched site" aria-label="Clear searched site" hidden><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button>
           <button id="go" title="Search"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg></button>
         </div>
       </div>
@@ -104,7 +151,10 @@
         </div>
       </div>
       <div class="bwrow">
-        <div class="bwctl" id="bwctl">
+        <!-- Beamwidth toggle: hidden, not removed. Sectors now draw at their actual beamwidth
+             from site_type (2 -> 180deg, 3 -> 120deg). Kept for future coverage studies:
+             remove the "hidden" attribute to bring it back. -->
+        <div class="bwctl" id="bwctl" hidden>
           <label>Beamwidth <span id="bwLock" class="bwlock" title="Locked to selected sets' site type"><svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M8 0a4 4 0 0 1 4 4v2.05a2.5 2.5 0 0 1 2 2.45v5a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 2 13.5v-5a2.5 2.5 0 0 1 2-2.45V4a4 4 0 0 1 4-4m0 1a3 3 0 0 0-3 3v2h6V4a3 3 0 0 0-3-3"/></svg></span></label>
           <div class="modetog">
             <button id="bw120" class="active">120&deg;</button>
@@ -130,8 +180,76 @@
   </div>
 </div>
 
+<!-- Export dialog -->
+<div id="exportModal" class="xmodal" hidden>
+  <div class="xcard" role="dialog" aria-modal="true" aria-labelledby="xTitle">
+    <div class="xhead">
+      <h3 id="xTitle">Export</h3>
+      <div class="modetog xtabs" id="xTabs">
+        <button data-v="sectors" class="active">Sectors</button>
+        <button data-v="measure">Measurements</button>
+      </div>
+      <button class="xclose" id="xClose" title="Close (Esc)" aria-label="Close"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button>
+    </div>
+
+    <div class="xbody" id="xSectors">
+      <div class="xsec">
+        <div class="xlabel">Include <span class="xhint">any combination, duplicates removed</span></div>
+        <label class="xopt"><input type="checkbox" id="xSelSets"> Selected sets <span class="xn" id="xSelSetsN"></span></label>
+        <label class="xopt"><input type="checkbox" id="xViewSets"> Sets in view <span class="xn" id="xViewSetsN"></span></label>
+        <label class="xopt"><input type="checkbox" id="xSearched"> Searched site <span class="xn" id="xSearchedN"></span></label>
+        <label class="xopt"><input type="checkbox" id="xSetIds"> Set IDs</label>
+        <input class="xin" id="xSetIdsIn" placeholder="e.g. 12, 40-55, 300" spellcheck="false">
+        <label class="xopt"><input type="checkbox" id="xSiteIds"> Site IDs</label>
+        <textarea class="xin" id="xSiteIdsIn" rows="2" placeholder="Paste site IDs, separated by comma, space or new line" spellcheck="false"></textarea>
+        <label class="xopt"><input type="checkbox" id="xAll"> Entire dataset <span class="xn" id="xAllN"></span></label>
+      </div>
+
+      <div class="xsec">
+        <div class="xlabel">Filters</div>
+        <div class="xrow" id="xTypeRow"><span>Site type</span>
+          <div class="modetog" id="xType"><button data-v="all" class="active">All</button><button data-v="2">2-sector</button><button data-v="3">3-sector</button></div>
+        </div>
+        <label class="xopt"><input type="checkbox" id="xInView"> Only sectors inside the current map view</label>
+      </div>
+
+      <div class="xsec">
+        <div class="xlabel">Layout</div>
+        <div class="modetog xseg" id="xLayout"><button data-v="sector" class="active">Per sector</button><button data-v="site">Per site</button><button data-v="set">Per set</button></div>
+      </div>
+
+      <div class="xsec">
+        <div class="xlabel xlabel-row">Columns
+          <span class="xhdrsel">Headers
+            <span class="modetog" id="xHdr"><button data-v="source" class="active">Source</button><button data-v="standard">Standard</button></span>
+          </span>
+        </div>
+        <div class="xcols" id="xCols"></div>
+      </div>
+
+      <div class="xsec">
+        <div class="xlabel">Format</div>
+        <div class="modetog xseg" id="xFmt"><button data-v="csv" class="active">CSV</button><button data-v="geojson">GeoJSON</button><button data-v="kml">KML</button></div>
+        <div class="xnote" id="xFmtNote"></div>
+      </div>
+    </div>
+
+    <div class="xbody" id="xMeasure" hidden>
+      <div class="xsec" id="xMeasureBody"></div>
+    </div>
+
+    <div class="xfoot">
+      <div class="xsum" id="xSum"></div>
+      <button class="xbtn" id="xClearLog" hidden>Clear log</button>
+      <button class="xbtn" id="xCancel">Cancel</button>
+      <button class="xbtn primary" id="xGo">Export</button>
+    </div>
+  </div>
+</div>
+
 <script src="js/map.js"></script>
 <script src="js/app.js"></script>
+<script src="js/export.js"></script>
 </body>
 </html>
 
