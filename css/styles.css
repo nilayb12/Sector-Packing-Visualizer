@@ -19,7 +19,7 @@
     --hover:#485058;           /* hover border on chips */
     --hover-bg:#1f262e;        /* hover background in lists */
     --on-accent:#04101f;       /* text on accent-coloured buttons */
-    --accent-soft:var(--accent-soft);
+    --accent-soft:rgba(88,166,255,.14);
     --float:rgba(13,17,23,.97);/* floating cards on the map (tooltip, measure readout) */
     --shadow:rgba(0,0,0,.45);
     --scroll:#3f4854; --scroll-hover:#586170;
@@ -43,7 +43,7 @@
   button,input,select,textarea{font-family:inherit}
   html,body{margin:0;height:100%;font-family:var(--ui-font),'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
   #app{display:flex;height:100%;width:100%}
-  #stage{position:relative;flex:1;min-width:0;height:100%;background:var(--bg)}
+  #stage{position:relative;flex:1;min-width:0;height:100%;background:var(--bg);overflow:hidden}  /* clips the map while it is held wider during a sidebar slide */
   #map{position:absolute;inset:0}
   #overlay{position:absolute;inset:0;pointer-events:none;z-index:1}
   #sidebar{width:280px;flex:none;height:100%;background:var(--panel);border-left:1px solid var(--border);
@@ -185,6 +185,7 @@
   #tip .ttbl th:last-child,#tip .ttbl td:last-child{text-align:right;padding-right:0}
   #tip .ttbl td .tsw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:-1px}
   #tip .thint{margin-top:7px;padding-top:6px;border-top:1px solid var(--border);color:var(--accent);font-size:10.5px}
+  #tip .thint.tclose{color:var(--muted)}
   .zoomctrl{font-variant-numeric:tabular-nums}
   .zoomctrl .zbtn{display:flex;align-items:center;justify-content:center;gap:4px;
     min-width:29px;height:29px;padding:0 8px;font-size:11px;color:var(--text);
@@ -419,14 +420,8 @@
   .xbtn:disabled{opacity:.45;cursor:default}
   .xbtn[hidden]{display:none}
 
-  @media(max-width:680px){
-    #app{flex-direction:column}
-    #sidebar{width:100%;height:44%;border-left:none;border-top:1px solid var(--border);
-      transition:height .22s ease, border-color .22s ease}
-    #stage{height:56%}
-    #app.collapsed #sidebar{width:100%;height:0;border-top-color:transparent}
-    #app.collapsed #stage{height:100%}
-  }
+  /* dynamic viewport height: excludes the mobile browser's address bar */
+  @supports (height:100dvh){ html,body{height:100dvh} }
 
   /* =====================================================================
      Unified button states (overrides the per-button rules above)
@@ -472,3 +467,97 @@
   .searchmode button.active:hover,.modetog button.active:hover,.projtog button.active:hover,.themetog button.active:hover,
   .setrow.sel:hover,.fontchip.on:hover,.lblchip.on:hover,.xchip.on:hover{
     background:var(--accent);color:var(--on-accent);border-color:var(--accent);filter:brightness(1.1)}
+
+  /* -- red "clear" buttons: × for selected sets and × for the searched site.
+     Red icon at rest; on hover the icon stays red and the border turns red. -- */
+  #sets .sh #clearSel{color:var(--danger);display:flex;align-items:center;justify-content:center;padding:4px 7px}
+  #sets .sh #clearSel svg{display:block}
+  #sets .sh #clearSel:hover{color:var(--danger);border-color:var(--danger)}
+  .searchbox #qClear,.searchbox #qClear:hover{color:var(--danger)}
+  .searchbox #qClear:hover{border-color:var(--danger)}
+
+  /* =====================================================================
+     Touch screens (phones, tablets): finger-sized buttons.
+     Desktop (mouse) is unaffected. Size targets ~34-48 px.
+     ===================================================================== */
+  @media (pointer:coarse){
+    .hdr h1{font-size:15px}
+    .themetog button{width:34px;height:32px}
+    #exportBtn{width:38px;height:32px}
+    .hdr{margin-bottom:12px}
+    .search{margin-bottom:10px}
+    .searchmode button{padding:0 14px;font-size:13px}
+    .search input{min-height:37px;font-size:14px;padding-right:40px}   /* = stat chip height */
+    .searchbox button{padding:8px}
+    .searchbox #qClear{right:34px}
+    .search input.has-clear{padding-right:66px}
+    .sizectl{margin-top:10px;gap:10px}
+    .sizectl input[type=range]{height:30px}
+    .sizeval{font-size:12.5px}
+    .modetog button{padding:7px 12px;font-size:12.5px}
+    .bwrow{margin-top:6px}
+    .sw{width:22px;height:22px;font-size:11.5px}
+    .legend-title{font-size:12px}
+    #sets .sh h2{font-size:14px}
+    #sets .sh #clearSel{padding:8px 12px}
+    #sets .sh #clearSel svg{width:14px;height:14px}
+    .setrow{min-height:46px;font-size:13px;padding:6px 10px}
+    #setlist{gap:7px;padding:10px 12px}
+    #results div{padding:10px 11px;font-size:13px}
+    #measureBtn{padding:11px}
+    #mapMenuBtn{padding:10px 12px}
+    #legend .lh{padding:10px 11px;font-size:11px}
+    #sidebarToggle{width:38px;height:38px;border-radius:9px}
+    #coordPill{height:30px;font-size:12px;padding:0 10px}
+  }
+  /* landscape phones / tablets keep the side panel, a little wider for the bigger buttons */
+  @media (pointer:coarse) and (min-width:681px){ #sidebar{width:340px} .hdr h1{font-size:14px} }
+
+  /* =====================================================================
+     Phones (<= 680 px wide): bottom sheet.
+     The map always fills the screen; the panel is a card over its lower part with three
+     heights (peek / half / full). JS (app.js "Bottom sheet") sets the card's height and
+     --sheet-vis (how much of it is visible). The map is never resized by the sheet:
+     the card slides over it with a transform, so dragging stays smooth.
+     ===================================================================== */
+  .grab{display:none}
+  @media (max-width:680px){
+    #app{display:block;position:relative}
+    #stage{position:absolute;inset:0;height:100%}
+    #sidebar,#app.collapsed #sidebar{position:absolute;left:0;right:0;bottom:0;width:100%;height:40%;z-index:5;
+      border:1px solid var(--border);border-bottom:none;border-radius:16px 16px 0 0;
+      box-shadow:0 -10px 30px var(--shadow);transition:none;will-change:transform;
+      padding-bottom:env(safe-area-inset-bottom)}
+    #sidebarToggle{display:none}
+    .grab{display:flex;flex:none;height:22px;align-items:center;justify-content:center;cursor:grab;
+      touch-action:none;user-select:none;-webkit-user-select:none;outline:none}
+    .grab:after{content:"";width:42px;height:5px;border-radius:3px;background:var(--muted);opacity:.5;transition:opacity .12s}
+    .grab:hover:after,.grab:focus-visible:after{opacity:.95}
+    #app.sheet-drag .grab{cursor:grabbing}
+    #ctrl{padding-top:2px}
+    /* the title row and the "Sets in view" row also drag the sheet */
+    #ctrl .hdr,#sets .sh{touch-action:none;user-select:none;-webkit-user-select:none}
+    /* five stats in one row */
+    .statgrid{grid-template-columns:repeat(5,1fr);gap:4px}
+    .chip{padding:5px 6px;min-width:0}
+    .chip b{font-size:clamp(10.5px,3.1vw,13px);white-space:nowrap}
+    .chip span{font-size:8.5px;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    /* floating map controls ride just above the visible part of the sheet */
+    #legend,#measurebar,#stage .maplibregl-ctrl-bottom-right,#stage .maplibregl-ctrl-bottom-left{
+      transform:translateY(calc(-1 * var(--sheet-vis,0px)))}
+    #app.sheet-anim #sidebar{transition:transform .24s cubic-bezier(.2,.8,.2,1)}
+    #app.sheet-anim #legend,#app.sheet-anim #measurebar,
+    #app.sheet-anim #stage .maplibregl-ctrl-bottom-right,#app.sheet-anim #stage .maplibregl-ctrl-bottom-left{
+      transition:transform .24s cubic-bezier(.2,.8,.2,1)}
+    /* sheet at full height: those controls would sit behind it */
+    #app.sheet-full #legend,#app.sheet-full #measurebar,
+    #app.sheet-full #stage .maplibregl-ctrl-bottom-right,#app.sheet-full #stage .maplibregl-ctrl-bottom-left{visibility:hidden}
+    #mapmenu{z-index:6;top:max(10px,env(safe-area-inset-top))}
+    /* coordinates at the top centre (the bottom edge is crowded); toasts just below */
+    #coordPill{left:50%;bottom:auto;top:max(12px,env(safe-area-inset-top));transform:translateX(-50%)}
+    #toasts{top:calc(max(12px,env(safe-area-inset-top)) + 40px)}
+    /* data picker / loading cover only the map part above the sheet */
+    #picker,#loading{bottom:var(--sheet-vis,0px)}
+    #picker{overflow:auto;padding:14px}
+    .pcard{padding:24px 20px}
+  }

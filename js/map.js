@@ -44,6 +44,11 @@ map.addControl(new FitControl(),'bottom-right');
 { const corner=document.querySelector('.maplibregl-ctrl-bottom-right'), fit=corner&&corner.querySelector('.fitctrl'),
     nav=corner&&[...corner.children].find(c=>c.querySelector('.maplibregl-ctrl-zoom-in')); if(fit&&nav) corner.insertBefore(fit,nav); }
 
+// collapse MapLibre's compact credits box to its (i) button (phones: it covers the legend)
+function closeAttribution(){
+  const a=document.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact');
+  if(a){ a.classList.remove('maplibregl-compact-show'); a.removeAttribute('open'); }
+}
 function updateZoomLabel(){
   const el=document.getElementById('zval');
   if(el) el.textContent=map.getZoom().toFixed(1);
@@ -63,8 +68,11 @@ function fitToSelection(){
   if(!pts.length){ fitToData(); toast('Nothing selected · showing all data','info'); return; }
   let w=Infinity,s=Infinity,e=-Infinity,n=-Infinity;
   for(const [x,y] of pts){ if(x<w)w=x; if(x>e)e=x; if(y<s)s=y; if(y>n)n=y; }
-  // leave room for the legend (bottom-left) and the controls (right)
-  map.fitBounds([[w,s],[e,n]],{padding:{top:60,bottom:60,left:legendEl.hidden?60:200,right:80},maxZoom:14,duration:600});
+  // leave room for the legend (bottom-left) and the controls (right).
+  // Phones: fit into the part of the map above the bottom sheet.
+  let pad={top:60,bottom:60,left:legendEl.hidden?60:200,right:80};
+  if(sheetOn){ sheetEnsureMapVisible(); pad={top:70,bottom:sheetVis+40,left:40,right:60}; }
+  map.fitBounds([[w,s],[e,n]],{padding:pad,maxZoom:14,duration:600});
 }
 
 /* =========================================================================
@@ -95,11 +103,19 @@ function toast(msg, kind, extra){
    ========================================================================= */
 const coordPill=document.getElementById('coordPill'), coordTxt=document.getElementById('coordTxt');
 let lastCoord=null;
-map.on('mousemove',e=>{
-  lastCoord=[e.lngLat.lat,e.lngLat.lng];
+// What kind of pointer touched the map last: 'mouse' | 'touch' | 'pen'.
+// Touch has no hover, so hover features (tooltips, coordinates) switch to tap on touch.
+let lastPtrType='mouse';
+map.getCanvasContainer().addEventListener('pointerdown',e=>{ lastPtrType=e.pointerType||'mouse'; },true);
+map.getCanvasContainer().addEventListener('pointermove',e=>{ if(e.pointerType==='mouse') lastPtrType='mouse'; },true);
+const isTouchPtr=()=>lastPtrType==='touch';
+function setCoord(ll){
+  lastCoord=[ll.lat,ll.lng];
   coordTxt.textContent=lastCoord[0].toFixed(5)+', '+lastCoord[1].toFixed(5);
   coordPill.hidden=false;
-});
+}
+map.on('mousemove',e=>{ if(!isTouchPtr()) setCoord(e.lngLat); });   // mouse: follows the cursor
+map.on('click',e=>{ if(isTouchPtr()) setCoord(e.lngLat); });         // touch: the tapped point
 coordPill.addEventListener('click',()=>{
   if(!lastCoord) return;
   const s=lastCoord[0].toFixed(5)+', '+lastCoord[1].toFixed(5);
@@ -407,6 +423,7 @@ applyFont((()=>{ try{ return localStorage.getItem(FONT_KEY); }catch(e){ return n
     resize(); refreshSetList(); rebuildLayers();
     document.getElementById('loading').style.display='none';
     requestAnimationFrame(()=>{map.resize();resize();drawMeasure();});
+    if(sheetOn) closeAttribution();
   });
   map.on('move',()=>{ updateZoomLabel(); drawMeasure(); });
   map.on('moveend',()=>{ refreshSetList(); });

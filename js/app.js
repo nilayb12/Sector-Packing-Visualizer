@@ -3,6 +3,10 @@
    Measure overlay (transient lines/markers) stays on a 2D canvas. */
 
 let N = 0;
+// Bottom sheet state (phones). 'var' so code anywhere can read it before the sheet section runs.
+var sheetOn=false;           // true while the phone layout (bottom sheet) is active
+var sheetVis=0;              // visible height of the sheet in px (0 on desktop)
+var sheetCover=0;            // how much of the map counts as covered for "in view" (full counts as half)
 let beamwidth = 120;         // sector beamwidth in degrees (120 or 180), global toggle
 let HALF_BW = beamwidth/2;   // half-beamwidth used by the renderer
 let sizeMode = 'px';         // 'px' = fixed on-screen pixels, 'm' = real-world meters
@@ -241,9 +245,24 @@ function drawMeasure(){
 /* =========================================================================
    Sets-in-view list
    ========================================================================= */
+// Bounds of the part of the map you can actually see. On phones the bottom sheet covers the
+// lower part of the map, so "in view" stops at the sheet's top edge. With the sheet at full
+// height only a strip of map shows, so it counts as half (the list you were browsing stays).
+// Desktop: map.getBounds().
+function visibleBounds(){
+  const b=map.getBounds();
+  if(!sheetOn || sheetCover<=0) return b;
+  const c=map.getCanvas(), w=c.clientWidth, h=Math.max(1, c.clientHeight-sheetCover);
+  try{
+    const pts=[[0,0],[w,0],[0,h],[w,h]].map(p=>map.unproject(p));
+    if(pts.some(p=>!isFinite(p.lng)||!isFinite(p.lat))) return b;
+    const lo=pts.map(p=>p.lng), la=pts.map(p=>p.lat);
+    return new maplibregl.LngLatBounds([Math.min(...lo),Math.min(...la)],[Math.max(...lo),Math.max(...la)]);
+  }catch(e){ return b; }
+}
 function refreshSetList(){
   if(!dataLoaded) return;
-  const b=map.getBounds(),w=b.getWest(),e=b.getEast(),s=b.getSouth(),n=b.getNorth(),pad=0.02;
+  const b=visibleBounds(),w=b.getWest(),e=b.getEast(),s=b.getSouth(),n=b.getNorth(),pad=0.02;
   const seen=new Map();
   for(let i=0;i<N;i++){
     const la=lat[i],lo=lon[i];
@@ -493,7 +512,7 @@ function updateLegend(){
 // controls (small window + open measurement), fold the legend down to its header.
 function layoutLeftColumn(){
   const mb=document.getElementById('measurebar');
-  const stageH=document.getElementById('stage').clientHeight;
+  const stageH=document.getElementById('stage').clientHeight - (sheetOn?sheetVis:0);   // phones: above the sheet
   const TOP_RESERVE=60;          // keep clear of the Map menu button
   const place=()=>{ mb.style.bottom = legendEl.hidden ? '10px' : (10+legendEl.offsetHeight+8)+'px'; };
   const wantFold=()=>{
@@ -609,10 +628,12 @@ function compass(deg){
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let tipLastKey=null;   // cache: what's currently in the tooltip ('sec:<row>' or 'site:<idx>:<state>')
 const DOT_HIT_PX=9;    // hover/click radius around a yellow site dot (dots themselves are ~3px)
+const DOT_HIT_TOUCH=18;// same for a finger tap
+let tipPinned=false;   // touch: tooltip opened by a tap; stays until the next tap or map move
 
 // nearest site dot under the cursor (dotList is rebuilt with the layers in map.js)
-function dotAt(mx,my){
-  let best=null, bd=DOT_HIT_PX;
+function dotAt(mx,my,r){
+  let best=null, bd=r||DOT_HIT_PX;
   for(const d of dotList){
     const p=map.project([d.lon,d.lat]);
     const dist=Math.hypot(mx-p.x,my-p.y);
@@ -639,21 +660,25 @@ function siteTipHtml(d){
   }
   h+='</tbody></table>';
   if(d.searched && !measureMode)
-    h+='<div class="thint">Click to '+(searchedShowSecs?'hide':'show')+' this site\'s sectors</div>';
+    h+='<div class="thint">'+(isTouchPtr()?'Tap':'Click')+' to '+(searchedShowSecs?'hide':'show')+' this site\'s sectors</div>';
+  else if(isTouchPtr())
+    h+='<div class="thint tclose">Tap elsewhere to close</div>';
   return h;
 }
 function placeTip(ev){
   const rect=map.getCanvas().getBoundingClientRect();
   const mx=ev.point.x, my=ev.point.y;
   const tw=tip.offsetWidth, th=tip.offsetHeight, gap=14;
+  const H=rect.height-(sheetOn?sheetVis:0);          // phones: keep it above the bottom sheet
   let x=mx+gap, y=my+gap;
   if(x+tw>rect.width-6) x=mx-gap-tw;
-  if(y+th>rect.height-6) y=my-gap-th;
+  if(y+th>H-6) y=my-gap-th;
   if(x<6) x=6; if(y<6) y=6;
   tip.style.left=x+'px'; tip.style.top=y+'px';
   tip.classList.add('show');
 }
 map.on('mousemove',ev=>{
+  if(isTouchPtr()) return;          // touch has no hover: tooltips open on tap (see 'click' below)
   if(!layersReady || !dataLoaded){ hideTip(); return; }
   const canvas=map.getCanvas();
   // 1) site dots take priority. The tooltip ignores the mouse, so it can't block measure clicks.
@@ -677,19 +702,35 @@ map.on('mousemove',ev=>{
     hideTip();
   }
 });
-function hideTip(){ tip.classList.remove('show'); tipLastKey=null; }
+function hideTip(){ tip.classList.remove('show'); tipLastKey=null; tipPinned=false; }
 
-// Only the searched site's dot is clickable: it shows/hides that site's own sectors.
-// Ignored while measuring, so a measure click on the dot never toggles anything.
+// Mouse: only the searched site's dot is clickable: it shows/hides that site's own sectors.
+// Touch: a tap also opens the tooltip of the site dot or fan under the finger; tapping
+// empty map closes it. Ignored while measuring, so a measure tap never toggles anything.
 map.on('click',ev=>{
-  if(measureMode || !dataLoaded) return;
-  const d=dotAt(ev.point.x, ev.point.y);
-  if(!d || !d.searched) return;
-  searchedShowSecs=!searchedShowSecs;
-  rebuildLayers();
-  tipLastKey=null;
-  tip.innerHTML=siteTipHtml(d); placeTip(ev);
+  if(!dataLoaded) return;
+  const touch=isTouchPtr();
+  if(measureMode){ if(touch) hideTip(); return; }
+  const d=dotAt(ev.point.x, ev.point.y, touch?DOT_HIT_TOUCH:DOT_HIT_PX);
+  if(d && d.searched){
+    searchedShowSecs=!searchedShowSecs;
+    rebuildLayers();
+    tipLastKey=null;
+    tip.innerHTML=siteTipHtml(d); tip.classList.add('wide'); placeTip(ev);
+    tipPinned=touch;
+    return;
+  }
+  if(!touch) return;
+  if(d){ tipLastKey=null; tip.innerHTML=siteTipHtml(d); tip.classList.add('wide'); placeTip(ev); tipPinned=true; return; }
+  const feats=drawnRowsCount()>0 ? map.queryRenderedFeatures(ev.point,{layers:[LYR_FILL]}) : [];
+  if(feats.length){
+    tipLastKey=null; tip.innerHTML=sectorTipHtml(feats[0].properties.i)+'<div class="thint tclose">Tap elsewhere to close</div>';
+    tip.classList.remove('wide'); placeTip(ev); tipPinned=true; return;
+  }
+  hideTip();
 });
+// a tapped tooltip belongs to a spot on the map: close it when the map moves
+map.on('movestart',()=>{ if(tipPinned) hideTip(); });
 
 /* =========================================================================
    Theme: System (default) / Light / Dark
@@ -725,7 +766,84 @@ applyTheme(false);
    ========================================================================= */
 const appEl=document.getElementById('app');
 const sidebarEl=document.getElementById('sidebar');
-function toggleSidebar(){ appEl.classList.toggle('collapsed'); }
+/* Smooth collapse/expand.
+   Animating the sidebar's width changes the map area's size every frame, and MapLibre redraws the
+   whole map on each size change, which made the slide stutter on every machine. Instead:
+   - the map is held at the larger of its start/end sizes (anchored top-left) while the sidebar
+     slides over or off it, so it is resized once per toggle: at the start when collapsing (it
+     grows) or at the end when expanding (it shrinks). A matching pan keeps the view still.
+   - MapLibre's own resize tracking is paused during the slide (it would redraw a second time).
+   - MapLibre's right-hand control corners glide with the sidebar edge using a CSS transform with
+     the same duration/easing, so no per-frame JavaScript is needed. */
+const SB_MS=220;                                    // keep in sync with the #sidebar transition
+let sbAnimating=false, sbTimer=null;
+const stageEl=document.getElementById('stage'), mapBoxEl=document.getElementById('map');
+function rightCorners(){ return [...mapBoxEl.querySelectorAll('.maplibregl-ctrl-top-right,.maplibregl-ctrl-bottom-right')]; }
+function bottomCorners(){ return [...mapBoxEl.querySelectorAll('.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-bottom-right')]; }
+function setTrackResize(on){ if('_trackResize' in map) map._trackResize=on; }   // MapLibre v5 internal flag
+function setMapBox(w,h){
+  const c=map.getContainer(), w0=c.clientWidth, h0=c.clientHeight;
+  if(w==null){ mapBoxEl.style.width=mapBoxEl.style.height=mapBoxEl.style.right=mapBoxEl.style.bottom=''; }
+  else { mapBoxEl.style.right='auto'; mapBoxEl.style.bottom='auto'; mapBoxEl.style.width=w+'px'; mapBoxEl.style.height=h+'px'; }
+  const dw=c.clientWidth-w0, dh=c.clientHeight-h0;
+  if(dw||dh){
+    map.resize();                                   // keeps the centre, so content shifts by half the change
+    map.panBy([dw/2,dh/2],{animate:false});         // ...shift it back: nothing moves on screen
+    resize(); drawMeasure();
+  }
+}
+// place MapLibre's control corners at the visible stage edge: x/y = how much of the map is hidden
+// on the right/bottom. With anim=true they glide there with the sidebar's own duration and easing.
+function placeCorners(x,y,anim){
+  const tr=anim?'transform '+SB_MS+'ms ease':'none';
+  mapBoxEl.querySelectorAll('.maplibregl-ctrl-top-right,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left').forEach(k=>{
+    const right=!k.classList.contains('maplibregl-ctrl-bottom-left'), bottom=!k.classList.contains('maplibregl-ctrl-top-right');
+    k.style.transition=tr;
+    k.style.transform='translate('+(right?-x:0)+'px,'+(bottom?-y:0)+'px)';
+  });
+}
+function clearCorners(){
+  [...mapBoxEl.querySelectorAll('.maplibregl-ctrl-top-right,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left')]
+    .forEach(k=>{ k.style.transition=''; k.style.transform=''; });
+}
+function finishSidebarAnim(){
+  if(!sbAnimating) return;
+  clearTimeout(sbTimer);
+  clearCorners();
+  setMapBox(null);                                  // back to filling the stage (one resize if it shrank)
+  sbAnimating=false;
+  // let any pending resize-observer callback pass while tracking is still off, then turn it back on
+  requestAnimationFrame(()=>requestAnimationFrame(()=>setTrackResize(true)));
+  if(typeof layoutLeftColumn==='function') layoutLeftColumn();
+}
+function toggleSidebar(){
+  if(sheetOn){ sheetStep(); return; }               // phones: '[' steps the bottom sheet instead
+  if(sbAnimating) return;                           // ignore repeat presses mid-slide
+  const w0=stageEl.clientWidth, h0=stageEl.clientHeight;
+  // measure where the stage will end up (layout only; nothing is painted in between)
+  sidebarEl.style.transition='none';
+  appEl.classList.toggle('collapsed');
+  const w1=stageEl.clientWidth, h1=stageEl.clientHeight;
+  appEl.classList.toggle('collapsed');
+  void sidebarEl.offsetWidth;
+  sidebarEl.style.transition='';
+  sbAnimating=true;
+  setTrackResize(false);
+  const W=Math.max(w0,w1), H=Math.max(h0,h1);
+  // hold the map at the larger size (grows it now when collapsing, the one redraw),
+  // and keep its controls at the currently visible edge
+  setMapBox(W,H);
+  placeCorners(W-w0, H-h0, false);
+  const start=()=>{
+    void mapBoxEl.offsetWidth;
+    placeCorners(W-w1, H-h1, true);                 // glide with the sidebar
+    appEl.classList.toggle('collapsed');
+    sbTimer=setTimeout(finishSidebarAnim, SB_MS+250); // fallback if transitionend never fires
+  };
+  // collapsing: let the grown map paint first, so its redraw doesn't eat the slide's first frames
+  if(W>w0 || H>h0) requestAnimationFrame(()=>requestAnimationFrame(start));
+  else start();                                     // expanding: the map shrinks after the slide
+}
 document.getElementById('sidebarToggle').addEventListener('click',toggleSidebar);
 document.addEventListener('keydown',e=>{
   if(e.key!=='[' || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -735,9 +853,186 @@ document.addEventListener('keydown',e=>{
   e.preventDefault(); toggleSidebar();
 });
 sidebarEl.addEventListener('transitionend',ev=>{
-  if(ev.propertyName!=='width' && ev.propertyName!=='height') return;
-  map.resize(); resize(); drawMeasure();
+  if(ev.target!==sidebarEl || (ev.propertyName!=='width' && ev.propertyName!=='height')) return;
+  finishSidebarAnim();
 });
+
+/* =========================================================================
+   Bottom sheet (phones, <= 680 px wide)
+   The map fills the screen; the panel is a card over its lower part with three heights:
+     peek = handle + title + search,  half = 50% of the screen,  full = all but a strip of map.
+   Drag the handle, the title row or the "Sets in view" row; tap the handle to step up.
+   Smoothness: the map is never resized by the sheet. While dragging/animating, the card is
+   held at its taller height and moved with a transform (no layout per frame); its real height
+   is set once when it comes to rest. The floating map controls follow via --sheet-vis.
+   ========================================================================= */
+const sheetMQ=window.matchMedia('(max-width:680px)');
+const sheetGrab=document.getElementById('sheetGrab');
+const SHEET_MS=240;                     // keep in sync with the .sheet-anim transition in styles.css
+let sheetSnap='peek';                   // 'peek' | 'half' | 'full'
+let sheetAnimating=false, sheetTimer=null, sheetDrag=null;
+
+function sheetHeights(){
+  const H=appEl.clientHeight;
+  // peek: from the card's top edge to the bottom of the search row, plus a margin
+  const top=sidebarEl.getBoundingClientRect().top, srch=document.querySelector('.search').getBoundingClientRect().bottom;
+  const safeB=parseFloat(getComputedStyle(sidebarEl).paddingBottom)||0;
+  const peek=Math.min(Math.round(srch-top+12+safeB), Math.round(H*0.4));
+  const full=Math.max(peek+40, H-72);
+  const half=Math.min(full-40, Math.max(peek+40, Math.round(H*0.5)));
+  return {peek, half, full};
+}
+function setSheetVis(v){
+  sheetVis=v;
+  appEl.style.setProperty('--sheet-vis', v+'px');
+}
+// the card at rest: real height = visible height, no transform
+function sheetRest(v){
+  clearTimeout(sheetTimer);
+  appEl.classList.remove('sheet-anim');
+  sidebarEl.style.height=v+'px';
+  sidebarEl.style.transform='';
+  setSheetVis(v);
+  sheetCover = sheetSnap==='full' ? sheetHeights().half : v;
+  appEl.classList.toggle('sheet-full', sheetSnap==='full');
+  sheetAnimating=false;
+  layoutLeftColumn();
+  refreshSetList();                     // "in view" = the map above the sheet
+  drawMeasure();
+}
+// move to a snap height; anim=false jumps there
+function sheetGo(snap, anim){
+  if(!sheetOn) return;
+  sheetSnap=snap;
+  const v1=sheetHeights()[snap];
+  if(snap!=='full') appEl.classList.remove('sheet-full');      // controls reappear as it leaves full
+  if(anim===false){ sheetRest(v1); return; }
+  const v0=sheetVis;
+  if(v0===v1){ sheetRest(v1); return; }
+  // hold the card at the taller of the two heights, showing v0 of it
+  const hold=Math.max(sidebarEl.offsetHeight, v0, v1);
+  if(sidebarEl.offsetHeight!==hold){
+    sidebarEl.style.height=hold+'px';
+    sidebarEl.style.transform='translateY('+(hold-v0)+'px)';
+    void sidebarEl.offsetHeight;
+  }
+  sheetAnimating=true;
+  appEl.classList.add('sheet-anim');
+  sidebarEl.style.transform='translateY('+(hold-v1)+'px)';
+  setSheetVis(v1);
+  clearTimeout(sheetTimer);
+  sheetTimer=setTimeout(()=>sheetRest(v1), SHEET_MS+200);     // fallback if transitionend is missed
+}
+sidebarEl.addEventListener('transitionend',ev=>{
+  if(!sheetOn || ev.target!==sidebarEl || ev.propertyName!=='transform' || !sheetAnimating) return;
+  sheetRest(sheetVis);
+});
+// handle tap / '[' : peek -> half -> full -> half
+function sheetStep(){ sheetGo(sheetSnap==='peek'?'half':sheetSnap==='half'?'full':'half'); }
+// before moving the camera: make sure some map is visible (drop a full sheet to half)
+function sheetEnsureMapVisible(){ if(sheetOn && sheetSnap==='full') sheetGo('half'); }
+// flyTo offset that centres the target in the visible map (above the sheet)
+function camOffset(){ sheetEnsureMapVisible(); return [0, sheetOn ? -sheetVis/2 : 0]; }
+
+// ---- dragging ----
+function sheetDragStart(e){
+  if(!sheetOn || e.button>0) return;
+  if(e.currentTarget!==sheetGrab && e.target.closest('button,input,select,textarea,a,label')) return;   // let controls work
+  const h=sheetHeights();
+  const hold=h.full;
+  sheetDrag={y0:e.clientY, v0:sheetVis, h, hold, moved:false, fromGrab:e.currentTarget===sheetGrab,
+             last:[{t:performance.now(), y:e.clientY}], raf:0, y:e.clientY, id:e.pointerId, el:e.currentTarget};
+  e.currentTarget.setPointerCapture(e.pointerId);
+}
+function sheetDragMove(e){
+  const d=sheetDrag; if(!d || e.pointerId!==d.id) return;
+  d.y=e.clientY;
+  if(!d.moved){
+    if(Math.abs(d.y-d.y0)<6) return;      // still a tap
+    d.moved=true;
+    clearTimeout(sheetTimer); sheetAnimating=false;
+    appEl.classList.remove('sheet-anim','sheet-full');
+    appEl.classList.add('sheet-drag');
+    sidebarEl.style.height=d.hold+'px';     // one layout: hold at full height for the drag...
+    sidebarEl.style.transform='translateY('+(d.hold-d.v0)+'px)';   // ...still showing the same part
+    hideTip();
+  }
+  d.last.push({t:performance.now(), y:d.y}); if(d.last.length>5) d.last.shift();
+  if(!d.raf) d.raf=requestAnimationFrame(()=>{
+    d.raf=0;
+    let v=d.v0+(d.y0-d.y);
+    const lo=d.h.peek, hi=d.h.full;
+    if(v<lo) v=lo-(lo-v)*0.35;             // rubber-band past the ends
+    if(v>hi) v=hi+(v-hi)*0.35;
+    v=Math.max(Math.min(v,d.hold),40);
+    sidebarEl.style.transform='translateY('+(d.hold-v)+'px)';
+    setSheetVis(Math.round(v));
+  });
+}
+function sheetDragEnd(e){
+  const d=sheetDrag; if(!d || e.pointerId!==d.id) return;
+  sheetDrag=null;
+  if(d.raf) cancelAnimationFrame(d.raf);
+  try{ d.el.releasePointerCapture(d.id); }catch(_){}
+  appEl.classList.remove('sheet-drag');
+  if(!d.moved){ if(d.fromGrab) sheetStep(); return; }
+  // flick velocity (px/ms, + = upwards) over the last few samples
+  const a=d.last[0], b=d.last[d.last.length-1];
+  const vel=(b.t>a.t)?(a.y-b.y)/(b.t-a.t):0;
+  const v=d.v0+(d.y0-d.y);
+  const order=['peek','half','full'];
+  let snap;
+  if(Math.abs(vel)>0.45){                  // flick: next height in that direction
+    if(vel>0) snap=order.find(k=>d.h[k]>v+8)||'full';
+    else snap=[...order].reverse().find(k=>d.h[k]<v-8)||'peek';
+  } else {                                  // slow drag: nearest height
+    snap=order.reduce((best,k)=>Math.abs(d.h[k]-v)<Math.abs(d.h[best]-v)?k:best,'peek');
+  }
+  sheetGo(snap);
+}
+[sheetGrab, document.querySelector('#ctrl .hdr'), document.querySelector('#sets .sh')].forEach(el=>{
+  el.addEventListener('pointerdown',sheetDragStart);
+  el.addEventListener('pointermove',sheetDragMove);
+  el.addEventListener('pointerup',sheetDragEnd);
+  el.addEventListener('pointercancel',sheetDragEnd);
+});
+sheetGrab.addEventListener('keydown',e=>{
+  if(e.key==='Enter'||e.key===' '){ e.preventDefault(); sheetStep(); }
+  else if(e.key==='ArrowUp'){ e.preventDefault(); sheetGo(sheetSnap==='peek'?'half':'full'); }
+  else if(e.key==='ArrowDown'){ e.preventDefault(); sheetGo(sheetSnap==='full'?'half':'peek'); }
+});
+// typing a search at peek: lift the sheet so the results list has room
+document.getElementById('q').addEventListener('focus',()=>{ if(sheetOn && sheetSnap==='peek') sheetGo('half'); });
+
+// ---- switching between desktop and phone layouts, and window resizes ----
+function applySheetMode(){
+  const on=sheetMQ.matches;
+  if(on===sheetOn){
+    if(!on || sheetDrag) return;
+    if(sheetAnimating){ setTimeout(applySheetMode, SHEET_MS+250); return; }   // re-fit once it settles
+    sheetRest(sheetHeights()[sheetSnap]);   // keyboard opened/closed, rotation
+    return;
+  }
+  sheetOn=on;
+  if(on){
+    if(sbAnimating) finishSidebarAnim();
+    legendUserFolded=true;                  // phones: legend starts folded (tap its header to open)
+    sidebarEl.style.height=''; sidebarEl.style.transform='';
+    sheetSnap=dataLoaded?'half':'peek';
+    sheetRest(sheetHeights()[sheetSnap]);
+    if(typeof closeAttribution==='function') closeAttribution();
+  } else {
+    clearTimeout(sheetTimer); sheetAnimating=false; sheetDrag=null;
+    appEl.classList.remove('sheet-anim','sheet-full','sheet-drag');
+    sidebarEl.style.height=''; sidebarEl.style.transform='';
+    setSheetVis(0); sheetCover=0;
+    hideTip();
+    layoutLeftColumn(); refreshSetList();
+  }
+}
+window.addEventListener('resize',applySheetMode);
+applySheetMode();
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(()=>{ if(sheetOn && !sheetDrag && !sheetAnimating) sheetRest(sheetHeights()[sheetSnap]); });
 
 /* =========================================================================
    Data picker
@@ -761,6 +1056,7 @@ async function handleFile(file){
     await loadCSVText(text);
     picker.style.display='none';
     document.getElementById('loading').style.display='none';
+    if(sheetOn) sheetGo('half',false);              // phones: show stats and the set list
     fitToData();
   }catch(err){
     document.getElementById('loading').style.display='none';
@@ -774,7 +1070,8 @@ function fitToData(){
     if(lat[i]<mnLa)mnLa=lat[i]; if(lat[i]>mxLa)mxLa=lat[i];
     if(lon[i]<mnLo)mnLo=lon[i]; if(lon[i]>mxLo)mxLo=lon[i];
   }
-  if(isFinite(mnLa)) map.fitBounds([[mnLo,mnLa],[mxLo,mxLa]],{padding:40,duration:0});
+  const pad=sheetOn?{top:60,bottom:sheetVis+30,left:30,right:30}:40;   // phones: above the sheet
+  if(isFinite(mnLa)) map.fitBounds([[mnLo,mnLa],[mxLo,mxLa]],{padding:pad,duration:0});
 }
 document.getElementById('pickBtn').addEventListener('click',()=>fileInput.click());
 fileInput.addEventListener('change',e=>handleFile(e.target.files[0]));
@@ -798,7 +1095,7 @@ function flyToSite(siteName){
   if(si===undefined) return false;
   const i=siteSecList[siteSecStart[si]];
   searchedSap=sites[si]; searchedSi=si; searchedShowSecs=false;   // new search starts with its sectors hidden
-  map.flyTo({center:[lon[i],lat[i]],zoom:15}); rebuildLayers();
+  map.flyTo({center:[lon[i],lat[i]],zoom:15,offset:camOffset()}); rebuildLayers();
   syncSearchClear();
   return true;
 }
@@ -826,7 +1123,7 @@ function setSearchMode(mode){
   searchMode=mode;
   smSite.classList.toggle('active', mode==='site');
   smSet.classList.toggle('active', mode==='set');
-  q.placeholder = mode==='site' ? 'Search SAP / site ID...' : 'Search set ID (number)...';
+  q.placeholder = mode==='site' ? 'Search SAP / Site ID' : 'Search Set ID';
   q.value=''; resBox.style.display='none';
 }
 smSite.addEventListener('click',()=>setSearchMode('site'));
@@ -866,7 +1163,7 @@ function doSearch(){
   if(!term)return;
   const parts=term.split(',');
   if(parts.length===2&&!isNaN(+parts[0])&&!isNaN(+parts[1])){
-    map.flyTo({center:[+parts[1],+parts[0]],zoom:15});resBox.style.display='none';return;
+    map.flyTo({center:[+parts[1],+parts[0]],zoom:15,offset:camOffset()});resBox.style.display='none';return;
   }
   const t=term.toLowerCase(),matches=[];
   for(let s=0;s<sites.length&&matches.length<50;s++) if(sites[s].toLowerCase().includes(t)) matches.push(sites[s]);

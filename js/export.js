@@ -124,7 +124,7 @@
     // filters
     const tf=(hasSiteType && X.type!=='all') ? +X.type : 0;
     let bb=null;
-    if($('xInView').checked){ const b=map.getBounds(); bb=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()]; }
+    if($('xInView').checked){ const b=visibleBounds(); bb=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()]; }
     if(tf || bb) list=list.filter(i=>(!tf || siteTypeArr[i]===tf) &&
       (!bb || (lon[i]>=bb[0] && lon[i]<=bb[2] && lat[i]>=bb[1] && lat[i]<=bb[3])));
     return {list, notes};
